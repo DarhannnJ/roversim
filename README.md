@@ -21,6 +21,11 @@ The mathematics behind all models and algorithms is in
 and parameter does what, what happens during one step, and where to go to change
 a behavior), see [docs/GUIDE.md](docs/GUIDE.md).
 
+![The robot crosses an unknown maze with moving obstacles while building a map](docs/img/demo.gif)
+
+*Left: the real world, which the robot cannot see. Right: the map it builds from lidar and
+odometry on the way to the goal. Sped up 3×; a successful run, see the benchmarks for averages.*
+
 ![Live view in the browser](docs/img/web_viewer.png)
 
 ## Results in numbers
