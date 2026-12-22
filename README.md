@@ -19,8 +19,7 @@ The project has two parts:
 The mathematics behind all models and algorithms is in
 [docs/TECHNICAL.md](docs/TECHNICAL.md). For a map of the code (which file, class
 and parameter does what, what happens during one step, and where to go to change
-a behavior), see [docs/GUIDE.md](docs/GUIDE.md). The technical description is
-currently in Russian.
+a behavior), see [docs/GUIDE.md](docs/GUIDE.md).
 
 ![Live view in the browser](docs/img/web_viewer.png)
 
@@ -321,7 +320,7 @@ rl/                           model, PPO training, evaluation
 examples/                     examples
 tests/                        tests for the core (C++) and the Python interface
 web/viewer.html               web viewer page (embedded in the binary)
-docs/TECHNICAL.md             technical description and mathematics (in Russian)
+docs/TECHNICAL.md             technical description and mathematics
 docs/GUIDE.md                 code guide: what is responsible for what
 models/                       trained policies
 ```

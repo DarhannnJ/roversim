@@ -1,121 +1,123 @@
-# roversim: техническое описание и математическое обоснование
+# roversim: technical description and mathematical foundations
 
-Документ описывает модели и алгоритмы симулятора в том виде, в каком они
-реализованы в коде, и приводит результаты экспериментов. Он рассчитан на
-использование как основа пояснительной записки: каждая формула сопровождается
-ссылкой на файл с реализацией, каждое числовое утверждение — на тест или скрипт,
-которым оно получено.
+**English** | [Русский](TECHNICAL.ru.md)
 
-Содержание:
+This document describes the simulator's models and algorithms as they are implemented
+in the code and presents the experimental results. It is intended to serve as the basis
+for a project report: each formula comes with a reference to the file that implements it,
+and each numerical claim with the test or script that produced it.
 
-1. [Назначение и состав системы](#1-назначение-и-состав-системы)
-2. [Обозначения и параметры](#2-обозначения-и-параметры)
-3. [Модель движения робота](#3-модель-движения-робота)
-4. [Модели сенсоров](#4-модели-сенсоров)
-5. [Задача навигации и награда](#5-задача-навигации-и-награда)
-6. [Системный слой: буферы, IPC, биндинги](#6-системный-слой-буферы-ipc-биндинги)
-7. [SLAM: карта занятости и локализация](#7-slam-карта-занятости-и-локализация)
-8. [Планирование движения](#8-планирование-движения)
-9. [Обучение с подкреплением](#9-обучение-с-подкреплением)
-10. [Экспериментальная оценка](#10-экспериментальная-оценка)
-11. [Ограничения и направления развития](#11-ограничения-и-направления-развития)
-12. [Литература](#12-литература)
+Contents:
+
+1. [Purpose and structure of the system](#1-purpose-and-structure-of-the-system)
+2. [Notation and parameters](#2-notation-and-parameters)
+3. [Robot motion model](#3-robot-motion-model)
+4. [Sensor models](#4-sensor-models)
+5. [Navigation task and reward](#5-navigation-task-and-reward)
+6. [System layer: buffers, IPC, bindings](#6-system-layer-buffers-ipc-bindings)
+7. [SLAM: occupancy map and localization](#7-slam-occupancy-map-and-localization)
+8. [Motion planning](#8-motion-planning)
+9. [Reinforcement learning](#9-reinforcement-learning)
+10. [Experimental evaluation](#10-experimental-evaluation)
+11. [Limitations and future work](#11-limitations-and-future-work)
+12. [References](#12-references)
 
 ---
 
-## 1. Назначение и состав системы
+## 1. Purpose and structure of the system
 
-roversim — программный стенд для разработки и проверки алгоритмов автономной
-навигации колёсного робота с дифференциальным приводом. Стенд решает три задачи:
+roversim is a software testbed for developing and evaluating autonomous navigation
+algorithms for a differential-drive wheeled robot. It serves three purposes:
 
-* воспроизводимо моделировать движение робота и показания его сенсоров быстрее
-  реального времени на три порядка — для массового обучения с подкреплением;
-* служить «железом» для классического навигационного стека (SLAM, глобальный и
-  локальный планировщики), которому доступны только показания сенсоров;
-* давать количественные метрики качества навигации: долю достигнутых целей,
-  число столкновений, SPL, ошибку локализации.
+* to simulate the robot's motion and sensor readings reproducibly and three orders of
+  magnitude faster than real time, for large-scale reinforcement learning;
+* to act as the "hardware" for a classical navigation stack (SLAM, global and local
+  planners) that has access only to sensor readings;
+* to provide quantitative navigation metrics: the share of goals reached, the number of
+  collisions, SPL, and the localization error.
 
-Поток данных:
+Data flow:
 
 ```
-            уставки колёс (левое, правое), рад/с
+            wheel setpoints (left, right), rad/s
    ┌──────────────────────────────────────────────────────────┐
    │                                                          ▼
 ┌──┴───────────────┐    ┌─────────────────────────────────────────────────┐
-│  управление      │    │ Simulator                                       │
-│                  │    │   World ── сетка занятости, препятствия         │
-│  NavigationAgent │    │   DiffDrive ── динамика привода, контакты       │
-│  (SLAM, Theta*,  │    │   подвижные препятствия                         │
-│   DWA)           │    │   Lidar2D, Imu, WheelOdometry ── сенсоры с шумом│
-│  или политика    │    │   задача: цель, награда, завершение             │
-│  PPO             │    └───────────────┬─────────────────────────────────┘
-└──▲───────────────┘                    │ буферы наблюдений (без копирования):
+│  control         │    │ Simulator                                       │
+│                  │    │   World ── occupancy grid, obstacles            │
+│  NavigationAgent │    │   DiffDrive ── drive dynamics, contacts         │
+│  (SLAM, Theta*,  │    │   moving obstacles                              │
+│   DWA)           │    │   Lidar2D, Imu, WheelOdometry ── noisy sensors  │
+│  or a PPO        │    │   task: goal, reward, termination               │
+│  policy          │    └───────────────┬─────────────────────────────────┘
+└──▲───────────────┘                    │ observation buffers (zero-copy):
    │                                    │   lidar  f32[num_rays]
-   │   в процессе (pybind11) или        │   proprio f32[15]  IMU, одометрия, цель
-   │   через разделяемую память         │   state  f64[12]   истинное состояние
+   │   in-process (pybind11) or         │   proprio f32[15]  IMU, odometry, goal
+   │   through shared memory            │   state  f64[12]   true state
    └────────────────────────────────────┘
 ```
 
-Ядро — статическая библиотека на C++20 без внешних зависимостей
-(`core/`). Поверх неё: Python-модуль (`python/bindings.cpp`, pybind11),
-исполняемые файлы `roversim_server`, `roversim_bench` и `roversim_nav_bench`
-(`apps/`), тесты (`tests/`).
+The core is a C++20 static library with no external dependencies (`core/`). Built on top
+of it are the Python module (`python/bindings.cpp`, pybind11), the executables
+`roversim_server`, `roversim_bench` and `roversim_nav_bench` (`apps/`), and the tests
+(`tests/`).
 
-**Выбор языка.** Для ядра рассматривались C++20 и Rust; оба дают одинаковый
-машинный код и предсказуемое время выполнения. Выбран C++20 по двум причинам.
-Во-первых, центральные механизмы проекта — буферы наблюдений, в которые
-симулятор пишет, а внешний код читает без копирования, и разделяемая между
-процессами память — по своей природе лежат вне модели заимствований Rust и
-потребовали бы `unsafe` в самых нагруженных местах; в C++ они выражаются
-напрямую. Во-вторых, экосистема робототехники (ROS 2, Eigen, MuJoCo, pybind11)
-ориентирована на C++. Преимущество Rust — строгая семантика плавающей точки по
-умолчанию — в C++ достигается флагом компилятора (раздел 6.5).
+**Choice of language.** C++20 and Rust were considered for the core; both produce
+equivalent machine code and predictable execution times. C++20 was chosen for two
+reasons. First, the project's central mechanisms, namely observation buffers that the
+simulator writes and external code reads without copying, and memory shared between
+processes, are inherently outside Rust's borrowing model and would require `unsafe` in
+the most heavily used places; in C++ they are expressed directly. Second, the robotics
+ecosystem (ROS 2, Eigen, MuJoCo, pybind11) is oriented toward C++. Rust's advantage,
+strict floating-point semantics by default, is achieved in C++ with a compiler flag
+(section 6.5).
 
 ---
 
-## 2. Обозначения и параметры
+## 2. Notation and parameters
 
-**Системы координат.** Мировая СК $W$ — правая, ось $z$ вверх. Связанная СК
-робота $B$: начало в середине ведущей оси, ось $x$ вперёд, ось $y$ влево. СК
-сенсора $S$ задана позой установки относительно $B$. Поза робота —
-$(x, y, \theta)$, угол $\theta$ отсчитывается против часовой стрелки от оси $x_W$.
+**Coordinate frames.** The world frame $W$ is right-handed with the $z$ axis pointing up.
+The robot's body frame $B$ has its origin at the midpoint of the drive axle, its $x$ axis
+pointing forward and its $y$ axis pointing left. The sensor frame $S$ is given by its
+mounting pose relative to $B$. The robot's pose is $(x, y, \theta)$; the angle $\theta$ is
+measured counterclockwise from the $x_W$ axis.
 
-**Состояние.** Скорость корпуса задаётся в связанной СК: продольная $v_x$,
-поперечная $v_y$, угловая $\omega$. Колёса: угловые скорости $\omega_L$,
-$\omega_R$ и накопленные углы $\varphi_L$, $\varphi_R$.
+**State.** The body velocity is expressed in the body frame: longitudinal $v_x$, lateral
+$v_y$, angular $\omega$. The wheels have angular velocities $\omega_L$,
+$\omega_R$ and accumulated angles $\varphi_L$, $\varphi_R$.
 
-| Обозначение | Смысл | Значение по умолчанию | Поле конфигурации |
+| Symbol | Meaning | Default value | Configuration field |
 | --- | --- | --- | --- |
-| $R$ | радиус корпуса (круг столкновений) | 0.20 м | `robot.radius` |
-| $r$ | радиус колеса | 0.05 м | `robot.wheel_radius` |
-| $b$ | колея | 0.30 м | `robot.track_width` |
-| $m$ | масса | 10 кг | `robot.mass` |
-| $I_z$ | момент инерции корпуса | 0.20 кг·м² | `robot.inertia_z` |
-| $I_w$ | момент инерции колеса с приведённым ротором | 2·10⁻³ кг·м² | `robot.wheel_inertia` |
-| $K$ | жёсткость привода скорости | 0.5 Н·м·с/рад | `robot.motor_gain` |
-| $\tau_{\max}$ | предельный момент на колесе | 0.6 Н·м | `robot.motor_max_torque` |
-| $\omega_{\max}$ | предельная уставка скорости колеса | 20 рад/с | `robot.max_wheel_speed` |
-| $\mu_\parallel$, $\mu_\perp$ | продольное и поперечное трение шин | 0.8, 0.9 | `robot.mu_long`, `robot.mu_lat` |
-| $C_{rr}$ | коэффициент сопротивления качению | 0.015 | `robot.rolling_resistance` |
-| $c_v$, $c_\omega$ | вязкое сопротивление | 0.4 Н·с/м, 0.02 Н·м·с/рад | `robot.linear_drag`, `robot.angular_drag` |
-| $\Delta t$ | шаг физики | 5 мс | `physics_dt` |
-| $T$ | период управления и опроса сенсоров | 50 мс (10 шагов физики) | `physics_dt * substeps` |
+| $R$ | body radius (collision circle) | 0.20 m | `robot.radius` |
+| $r$ | wheel radius | 0.05 m | `robot.wheel_radius` |
+| $b$ | track width | 0.30 m | `robot.track_width` |
+| $m$ | mass | 10 kg | `robot.mass` |
+| $I_z$ | moment of inertia of the body | 0.20 kg·m² | `robot.inertia_z` |
+| $I_w$ | moment of inertia of a wheel including the reflected rotor inertia | 2·10⁻³ kg·m² | `robot.wheel_inertia` |
+| $K$ | velocity drive stiffness | 0.5 N·m·s/rad | `robot.motor_gain` |
+| $\tau_{\max}$ | wheel torque limit | 0.6 N·m | `robot.motor_max_torque` |
+| $\omega_{\max}$ | wheel velocity setpoint limit | 20 rad/s | `robot.max_wheel_speed` |
+| $\mu_\parallel$, $\mu_\perp$ | longitudinal and lateral tire friction | 0.8, 0.9 | `robot.mu_long`, `robot.mu_lat` |
+| $C_{rr}$ | rolling resistance coefficient | 0.015 | `robot.rolling_resistance` |
+| $c_v$, $c_\omega$ | viscous drag | 0.4 N·s/m, 0.02 N·m·s/rad | `robot.linear_drag`, `robot.angular_drag` |
+| $\Delta t$ | physics step | 5 ms | `physics_dt` |
+| $T$ | control and sensor sampling period | 50 ms (10 physics steps) | `physics_dt * substeps` |
 
-Отсюда предельные скорости качения без проскальзывания:
-$v_{\max} = r\,\omega_{\max} = 1.0$ м/с, $\;\Omega_{\max} = 2 v_{\max} / b = 6.67$ рад/с.
+This gives the maximum velocities when rolling without slip:
+$v_{\max} = r\,\omega_{\max} = 1.0$ m/s, $\;\Omega_{\max} = 2 v_{\max} / b = 6.67$ rad/s.
 
 ---
 
-## 3. Модель движения робота
+## 3. Robot motion model
 
-Реализация: `core/src/robot.cpp` (динамика и решатель), `core/src/world.cpp`
-(обнаружение столкновений), `core/src/simulator.cpp` (шаг по времени).
+Implementation: `core/src/robot.cpp` (dynamics and solver), `core/src/world.cpp`
+(collision detection), `core/src/simulator.cpp` (time stepping).
 
-### 3.1. Кинематика дифференциального привода
+### 3.1. Differential-drive kinematics
 
-При качении без проскальзывания скорости точек контакта колёс равны
-окружным скоростям ободов: $v_x \mp \omega b/2 = r\,\omega_{L,R}$. Отсюда прямая
-и обратная кинематика:
+When rolling without slip, the velocities of the wheel contact points equal the
+circumferential velocities of the rims: $v_x \mp \omega b/2 = r\,\omega_{L,R}$. This gives
+the forward and inverse kinematics:
 
 $$
 v_x = \frac{r(\omega_R + \omega_L)}{2}, \qquad
@@ -125,14 +127,14 @@ v_x = \frac{r(\omega_R + \omega_L)}{2}, \qquad
 \omega_R = \frac{v_x + \omega b/2}{r}.
 $$
 
-Робот движется по дуге вокруг мгновенного центра вращения, лежащего на оси
-колёс на расстоянии
+The robot moves along an arc around the instantaneous center of rotation, which lies on
+the wheel axis at a distance
 
 $$
 \rho = \frac{v_x}{\omega} = \frac{b}{2}\cdot\frac{\omega_R + \omega_L}{\omega_R - \omega_L}
 $$
 
-от середины оси. Поза подчиняется уравнениям
+from the midpoint of the axle. The pose obeys the equations
 
 $$
 \dot x = v_x\cos\theta - v_y\sin\theta,\qquad
@@ -140,17 +142,16 @@ $$
 \dot\theta = \omega,
 $$
 
-а неголономная связь «колесо не скользит вбок» записывается как $v_y = 0$, то
-есть $-\dot x\sin\theta + \dot y\cos\theta = 0$.
+and the nonholonomic constraint "the wheel does not slide sideways" is written as
+$v_y = 0$, that is, $-\dot x\sin\theta + \dot y\cos\theta = 0$.
 
-**Насыщение.** Функция обратной кинематики `DiffDrive::twist_to_wheels`
-ограничивает уставки значением $\omega_{\max}$, умножая обе на общий
-коэффициент: отношение $\omega_R/\omega_L$, а с ним и радиус дуги $\rho$,
-сохраняется.
+**Saturation.** The inverse kinematics function `DiffDrive::twist_to_wheels` limits the
+setpoints to $\omega_{\max}$ by multiplying both by a common factor: the ratio
+$\omega_R/\omega_L$, and with it the arc radius $\rho$, is preserved.
 
-**Точное интегрирование позы.** Если на шаге $\Delta t$ скорости
-$(v_x, v_y, \omega)$ в связанной СК постоянны, движение — винтовое на плоскости
-(экспоненциальное отображение группы $SE(2)$). При $\phi = \omega\Delta t$
+**Exact pose integration.** If the body-frame velocities $(v_x, v_y, \omega)$ are constant
+over a step $\Delta t$, the motion is a planar screw motion (the exponential map of the
+group $SE(2)$). With $\phi = \omega\Delta t$
 
 $$
 \begin{pmatrix}\Delta x_B\\ \Delta y_B\end{pmatrix}
@@ -166,19 +167,19 @@ $$
 \qquad \theta \leftarrow \theta + \phi.
 $$
 
-При $|\phi| < 10^{-4}$ используются ряды $\sin\phi/\phi \approx 1 - \phi^2/6$,
-$(1-\cos\phi)/\phi \approx \phi/2 - \phi^3/24$. Робот идёт по дуге, а не по
-хорде, поэтому при постоянных скоростях колёс траектория совпадает с
-аналитической с точностью до округления (тест `kinematics_follows_exact_arc`:
-расхождение менее $10^{-9}$ м за 3 с движения).
+For $|\phi| < 10^{-4}$, the series $\sin\phi/\phi \approx 1 - \phi^2/6$ and
+$(1-\cos\phi)/\phi \approx \phi/2 - \phi^3/24$ are used. The robot follows the arc rather
+than the chord, so at constant wheel velocities the trajectory matches the analytic one
+up to rounding (test `kinematics_follows_exact_arc`: a discrepancy of less than
+$10^{-9}$ m over 3 s of motion).
 
-### 3.2. Динамика
+### 3.2. Dynamics
 
-Корпус и колёса связаны не кинематически, а силами трения в пятнах контакта.
-Это позволяет моделировать пробуксовку, занос и упор в препятствие в рамках
-одних и тех же уравнений.
+The body and wheels are coupled not kinematically but through friction forces at the
+contact patches. This makes it possible to model wheel spin, skidding and pushing against
+an obstacle with the same equations.
 
-Уравнения корпуса в связанной (вращающейся) СК:
+The body equations in the (rotating) body frame are:
 
 $$
 \begin{aligned}
@@ -188,37 +189,37 @@ I_z\,\dot\omega &= \tfrac{b}{2}(F_R - F_L) - c_\omega\,\omega,
 \end{aligned}
 $$
 
-где $F_{L,R}$ — продольные силы тяги шин, $F_\perp$ — суммарная поперечная сила
-трения оси, $\lambda_k \ge 0$ — нормальные реакции стен с нормалями $\mathbf n_k$
-(корпус — круг с центром в начале $B$, поэтому реакции не создают момента).
+where $F_{L,R}$ are the longitudinal tire traction forces, $F_\perp$ is the total lateral
+friction force of the axle, and $\lambda_k \ge 0$ are the normal reactions of walls with
+normals $\mathbf n_k$ (the body is a circle centered at the origin of $B$, so the
+reactions produce no torque).
 
-Уравнение вращения колеса $i \in \{L, R\}$ и закон привода:
+The rotation equation of wheel $i \in \{L, R\}$ and the drive law are:
 
 $$
 I_w\,\dot\omega_i = \tau_i - r F_i,\qquad
 \tau_i = \operatorname{clamp}\bigl(K(\omega_i^{*} - \omega_i),\ -\tau_{\max},\ \tau_{\max}\bigr),
 $$
 
-где $\omega_i^{*}$ — уставка (управляющее воздействие). Это сервопривод скорости
-с ограничением момента; при $K = \tau_{\text{stall}}/\omega_{\text{noload}}$ он
-совпадает с линейной механической характеристикой коллекторного двигателя с
-ограничением тока.
+where $\omega_i^{*}$ is the setpoint (the control input). This is a velocity servo with a
+torque limit; when $K = \tau_{\text{stall}}/\omega_{\text{noload}}$, it coincides with the
+linear torque-speed curve of a current-limited brushed DC motor.
 
-Трение шин — закон Кулона. Проскальзывание колеса
-$s_i = r\omega_i - v_i^{c}$, где $v_L^{c} = v_x - \omega b/2$,
-$v_R^{c} = v_x + \omega b/2$ — скорость корпуса в точке контакта:
+Tire friction follows Coulomb's law. The wheel slip is
+$s_i = r\omega_i - v_i^{c}$, where $v_L^{c} = v_x - \omega b/2$ and
+$v_R^{c} = v_x + \omega b/2$ are the body velocities at the contact points:
 
 $$
 |F_i| \le \mu_\parallel N_i,\quad N_i = \tfrac{1}{2} m g;\qquad
-s_i = 0 \ \text{при}\ |F_i| < \mu_\parallel N_i,\qquad
-F_i = \mu_\parallel N_i \operatorname{sign}(s_i)\ \text{иначе}.
+s_i = 0 \ \text{if}\ |F_i| < \mu_\parallel N_i,\qquad
+F_i = \mu_\parallel N_i \operatorname{sign}(s_i)\ \text{otherwise}.
 $$
 
-Аналогично для поперечного направления: $|F_\perp| \le \mu_\perp m g$, причём
-$v_y = 0$, пока предел не достигнут.
+The lateral direction is analogous: $|F_\perp| \le \mu_\perp m g$, with $v_y = 0$ until the
+limit is reached.
 
-**Следствие: модель без проскальзывания.** Пока обе шины в сцеплении,
-подстановка $F_i = (\tau_i - I_w\dot\omega_i)/r$ даёт
+**Consequence: the no-slip model.** While both tires grip, substituting
+$F_i = (\tau_i - I_w\dot\omega_i)/r$ gives
 
 $$
 \Bigl(m + \frac{2 I_w}{r^2}\Bigr)\dot v_x = \frac{\tau_L + \tau_R}{r} - C_{rr} m g - c_v v_x,
@@ -226,74 +227,74 @@ $$
 \Bigl(I_z + \frac{I_w b^2}{2 r^2}\Bigr)\dot\omega = \frac{b(\tau_R - \tau_L)}{2r} - c_\omega\omega .
 $$
 
-При параметрах по умолчанию разгон с места на насыщенных приводах равен
-$(2\tau_{\max}/r - C_{rr} m g)/(m + 2I_w/r^2) = (24 - 1.47)/11.6 = 1.94$ м/с².
-Симуляция воспроизводит это значение (тест `acceleration_matches_newton`).
-Требуемая тяга $12$ Н на колесо меньше предела сцепления
-$\mu_\parallel N = 39$ Н, поэтому на обычном покрытии робот не буксует; при
-$\mu_\parallel = 0.05$ («лёд») корпус разгоняется с ускорением
-$(\mu_\parallel - C_{rr})g$, а колёса раскручиваются до уставки (тест
-`wheels_slip_when_traction_is_low`).
+With the default parameters, the acceleration from standstill with saturated drives is
+$(2\tau_{\max}/r - C_{rr} m g)/(m + 2I_w/r^2) = (24 - 1.47)/11.6 = 1.94$ m/s².
+The simulation reproduces this value (test `acceleration_matches_newton`). The required
+traction of $12$ N per wheel is below the grip limit $\mu_\parallel N = 39$ N, so the robot
+does not spin its wheels on an ordinary surface; with $\mu_\parallel = 0.05$ ("ice"), the
+body accelerates at $(\mu_\parallel - C_{rr})g$ while the wheels spin up to the setpoint
+(test `wheels_slip_when_traction_is_low`).
 
-### 3.3. Дискретизация: шаг на уровне скоростей и импульсов
+### 3.3. Discretization: stepping at the level of velocities and impulses
 
-Система жёсткая: постоянная времени привода $I_w/K = 4$ мс сравнима с шагом
-физики, а закон Кулона разрывен. Явные схемы здесь неустойчивы, а регуляризация
-трения вносит паразитное «ползучее» проскальзывание. Поэтому используется схема
-Стюарта — Тринкла [1, 2]: неизвестными служат скорости в конце шага и импульсы
-сил за шаг, а трение и контакты записываются как ограничения с неравенствами.
-Один шаг `DiffDrive::step` состоит из трёх частей.
+The system is stiff: the drive time constant $I_w/K = 4$ ms is comparable to the physics
+step, and Coulomb's law is discontinuous. Explicit schemes are unstable here, and
+regularizing the friction introduces spurious "creeping" slip. The Stewart–Trinkle scheme
+[1, 2] is therefore used: the unknowns are the velocities at the end of the step and the
+impulses of the forces over the step, and friction and contacts are written as inequality
+constraints. One `DiffDrive::step` consists of three parts.
 
-**1. Предиктор (явные силы).**
+**1. Predictor (explicit forces).**
 
 $$
 v_x \leftarrow v_x + \Delta t\,\omega v_y,\qquad
 v_y \leftarrow v_y - \Delta t\,\omega v_x
 $$
 
-— кориолисовы слагаемые вращающейся СК; затем сопротивление качению
+are the Coriolis terms of the rotating frame; then come the rolling resistance
 $v_x \leftarrow \operatorname{sign}(v_x)\max(0, |v_x| - C_{rr} g\,\Delta t)$
-(тормозит, но не меняет знак скорости) и вязкое сопротивление в неявной форме
+(it brakes but does not change the sign of the velocity) and viscous drag in implicit form
 $v \leftarrow v/(1 + \Delta t\,c_v/m)$, $\omega \leftarrow \omega/(1 + \Delta t\,c_\omega/I_z)$.
 
-**2. Связи.** Обозначим $J_i$ импульс тяги шины $i$ за шаг (приложен к корпусу;
-к ободу — противоположный). Вращение колеса интегрируется неявным методом Эйлера:
+**2. Constraints.** Let $J_i$ be the traction impulse of tire $i$ over the step (applied to
+the body; the opposite impulse is applied to the rim). The wheel rotation is integrated
+with the implicit Euler method:
 
 $$
 I_w(\omega_i^{+} - \omega_i) = \Delta t\,\operatorname{clamp}\bigl(K(\omega_i^{*} - \omega_i^{+}),\ \pm\tau_{\max}\bigr) - r J_i .
 $$
 
-Правая часть монотонна по $\omega_i^{+}$, поэтому решение единственно и находится
-в замкнутой форме: сначала линейный режим
+The right-hand side is monotonic in $\omega_i^{+}$, so the solution is unique and has a
+closed form. First, the linear regime:
 
 $$
 \omega_i^{\text{lin}}(J_i) = \frac{I_w\omega_i + \Delta t K\,\omega_i^{*} - r J_i}{I_w + \Delta t K},
 $$
 
-и если соответствующий момент $K(\omega_i^{*} - \omega_i^{\text{lin}})$ выходит
-за $\pm\tau_{\max}$, то $\omega_i^{+} = \omega_i + (\pm\Delta t\,\tau_{\max} - rJ_i)/I_w$.
-Функция $\omega_i^{+}(J_i)$ непрерывна, кусочно-линейна и строго убывает;
-изломы находятся в точках
+and if the corresponding torque $K(\omega_i^{*} - \omega_i^{\text{lin}})$ goes beyond
+$\pm\tau_{\max}$, then $\omega_i^{+} = \omega_i + (\pm\Delta t\,\tau_{\max} - rJ_i)/I_w$.
+The function $\omega_i^{+}(J_i)$ is continuous, piecewise linear and strictly decreasing;
+its breakpoints are at
 
 $$
 J_i^{\pm} = \frac{1}{r}\Bigl[\pm\,\Delta t\,\tau_{\max}\,\frac{I_w + \Delta t K}{\Delta t K} - I_w(\omega_i^{*} - \omega_i)\Bigr].
 $$
 
-Импульс $J_i$ изменяет скорость корпуса в точке контакта на $a\,J_i$, где
-$a = 1/m + (b/2)^2/I_z$ — податливость корпуса. Закон Кулона для пятна контакта —
-это поиск $J_i \in [-J_{\max}, J_{\max}]$, $J_{\max} = \mu_\parallel N_i \Delta t$,
-обнуляющего проскальзывание в конце шага
+The impulse $J_i$ changes the body velocity at the contact point by $a\,J_i$, where
+$a = 1/m + (b/2)^2/I_z$ is the compliance of the body. Coulomb's law for a contact patch
+amounts to finding $J_i \in [-J_{\max}, J_{\max}]$, $J_{\max} = \mu_\parallel N_i \Delta t$,
+that zeroes the slip at the end of the step
 
 $$
 s_i(J_i) = r\,\omega_i^{+}(J_i) - \bigl(u_i + a\,(J_i - J_i^{0})\bigr),
 $$
 
-где $u_i$ — текущая скорость корпуса в точке контакта, $J_i^{0}$ — уже
-приложенный импульс. Функция $s_i$ строго убывает и кусочно-линейна, поэтому
-корень (или граница отрезка, если корня на нём нет) находится **точно**, без
-итераций и без параметров регуляризации (`Wheel::solve`).
+where $u_i$ is the current body velocity at the contact point and $J_i^{0}$ is the impulse
+already applied. The function $s_i$ is strictly decreasing and piecewise linear, so its
+root (or the interval endpoint, if the interval contains no root) is found **exactly**,
+without iterations or regularization parameters (`Wheel::solve`).
 
-Остальные связи — стандартные проекции:
+The other constraints are standard projections:
 
 $$
 J_\perp \leftarrow \operatorname{clamp}\bigl(J_\perp - m v_y,\ \pm\mu_\perp m g\,\Delta t\bigr),
@@ -301,155 +302,152 @@ J_\perp \leftarrow \operatorname{clamp}\bigl(J_\perp - m v_y,\ \pm\mu_\perp m g\
 \lambda_k \leftarrow \max\Bigl(0,\ \lambda_k + m\bigl(-\tfrac{g_k}{\Delta t} - \mathbf n_k\!\cdot\!\mathbf v\bigr)\Bigr).
 $$
 
-Второе выражение — «упреждающий» контакт: при зазоре $g_k \ge 0$ сближаться со
-стеной можно не быстрее $g_k/\Delta t$, так что к концу шага зазор не станет
-отрицательным.
+The second expression is a "speculative" contact: with a gap $g_k \ge 0$, the robot may
+approach the wall no faster than $g_k/\Delta t$, so the gap will not become negative by the
+end of the step.
 
-Связи перебираются по очереди (проекционный метод Гаусса — Зейделя), пока
-наибольшее изменение скорости за проход не станет меньше $10^{-13}$ м/с (не более
-32 проходов). Две колёсные связи взаимодействуют только через корпус,
-коэффициент сжатия за проход равен $\bigl(a_{LR}/d\bigr)^2$, где
-$a_{LR} = 1/m - (b/2)^2/I_z$, $d = r^2/(I_w + \Delta t K) + a$. При параметрах по
-умолчанию это $(0.0125/0.768)^2 \approx 2.6\cdot10^{-4}$: в свободном движении
-решатель сходится за 4–5 проходов (≈ 0.28 мкс на шаг физики).
+The constraints are processed in turn (the projected Gauss–Seidel method) until the largest
+velocity change in a sweep falls below $10^{-13}$ m/s (at most 32 sweeps). The two wheel
+constraints interact only through the body, and the contraction factor per sweep is
+$\bigl(a_{LR}/d\bigr)^2$, where
+$a_{LR} = 1/m - (b/2)^2/I_z$, $d = r^2/(I_w + \Delta t K) + a$. With the default parameters
+this is $(0.0125/0.768)^2 \approx 2.6\cdot10^{-4}$: in free motion the solver converges in
+4–5 sweeps (≈ 0.28 µs per physics step).
 
-Свойства схемы, проверяемые тестами:
+Properties of the scheme that are covered by tests:
 
-* в режиме сцепления связи выполняются точно — путь, насчитанный по углам колёс,
-  совпадает с путём точек контакта с точностью $10^{-9}$ м;
-* схема устойчива при любом $\Delta t$ и не требует параметров сглаживания;
-* когда тяги не хватает, импульс упирается в границу — получается буксование;
-  когда робот упёрт в стену, колёса останавливаются, а реакция стены равна
-  полной тяге $2\tau_{\max}/r = 24$ Н (тест `wall_stops_robot_without_penetration`).
+* in the grip regime the constraints hold exactly: the path computed from the wheel angles
+  matches the path of the contact points to within $10^{-9}$ m;
+* the scheme is stable for any $\Delta t$ and needs no smoothing parameters;
+* when traction is insufficient, the impulse hits its bound and the wheel spins; when the
+  robot is pressed against a wall, the wheels stop and the wall reaction equals the full
+  traction $2\tau_{\max}/r = 24$ N (test `wall_stops_robot_without_penetration`).
 
-**3. Интегрирование позы** по формулам раздела 3.1 с найденными скоростями
-(полунеявная схема Эйлера: новые скорости — в обновление позы).
+**3. Pose integration** using the formulas in section 3.1 with the computed velocities (the
+semi-implicit Euler scheme: the new velocities are used to update the pose).
 
-**Позиционная коррекция.** Условие непроникновения линейно по скорости, а поза
-интегрируется по дуге, поэтому при движении с поворотом вплотную к стене корпус
-может войти в неё на величину порядка $v\,\omega\,\Delta t^2/2$ (при
-$v = 0.5$ м/с, $\omega = 2.3$ рад/с это $1.4\cdot10^{-5}$ м — измеренное значение
-совпало с оценкой). После шага, если рядом были стены, положение проецируется на
-допустимое множество (`Simulator::resolve_penetration`); тест
-`robot_stays_inside_free_space_under_random_driving` подтверждает, что
-проникновение не превышает $10^{-9}$ м.
+**Position correction.** The non-penetration condition is linear in velocity, while the
+pose is integrated along an arc, so when moving with a turn right next to a wall, the body
+can enter it by an amount of the order of $v\,\omega\,\Delta t^2/2$ (at
+$v = 0.5$ m/s and $\omega = 2.3$ rad/s this is $1.4\cdot10^{-5}$ m; the measured value
+matched the estimate). After the step, if there were walls nearby, the position is
+projected onto the admissible set (`Simulator::resolve_penetration`); the test
+`robot_stays_inside_free_space_under_random_driving` confirms that penetration does not
+exceed $10^{-9}$ m.
 
-### 3.4. Обнаружение столкновений
+### 3.4. Collision detection
 
-Мир — равномерная сетка занятости плюс аналитические препятствия
-(прямоугольники, круги); край сетки считается стеной. Запрос
-`World::collide_circle` возвращает контакты круга робота: единичную нормаль и
-зазор.
+The world is a uniform occupancy grid plus analytic obstacles (rectangles, circles); the
+edge of the grid counts as a wall. The `World::collide_circle` query returns the contacts
+of the robot's circle: the unit normal and the gap.
 
-Для занятой клетки определяется зона Вороного, в которой лежит центр круга:
-грань (ближайшая точка — на ребре клетки) или вершина. Стена из нескольких
-клеток должна вести себя как одно тело, поэтому контакты со скрытыми элементами
-отбрасываются: с гранью, за которой находится соседняя занятая клетка, и с
-вершиной, у которой занята хотя бы одна из двух смежных по грани клеток. Без
-этого правила круг, скользящий вдоль ровной стены, получал бы ложные толчки на
-стыках клеток (тест `collision_contacts_have_no_ghost_edges`: вдоль стены ровно
-один контакт, нормаль строго перпендикулярна).
+For an occupied cell, the Voronoi region containing the center of the circle is determined:
+a face (the closest point is on a cell edge) or a vertex. A wall made of several cells must
+behave as a single body, so contacts with hidden features are discarded: with a face that
+has an occupied neighboring cell behind it, and with a vertex for which at least one of the
+two face-adjacent cells is occupied. Without this rule, a circle sliding along a flat wall
+would receive false bumps at the cell boundaries (test
+`collision_contacts_have_no_ghost_edges`: exactly one contact along the wall, with a
+strictly perpendicular normal).
 
-Широкая фаза использует поле расстояний (раздел 4.1): если до ближайшей занятой
-клетки заведомо дальше $R$ плюс запас, перебор соседей пропускается.
+The broad phase uses the distance field (section 4.1): if the nearest occupied cell is
+certain to be farther than $R$ plus a margin, the neighbor search is skipped.
 
-### 3.5. Подвижные препятствия
+### 3.5. Moving obstacles
 
-Подвижные препятствия (`Simulator::move_obstacles`) — круги с постоянной по
-модулю скоростью. На каждом шаге физики препятствие сдвигается на
-$\mathbf u\,\Delta t$; если новая позиция пересекает стену, скорость зеркально
-отражается от суммарной нормали контакта, $\mathbf u \leftarrow \mathbf u - 2(\mathbf u\cdot\mathbf n)\mathbf n$,
-и поворачивается на малый случайный угол (чтобы траектории не замыкались в
-короткие циклы). Так же препятствия отражаются друг от друга.
+Moving obstacles (`Simulator::move_obstacles`) are circles with constant speed. At each
+physics step, an obstacle is shifted by $\mathbf u\,\Delta t$; if the new position
+intersects a wall, the velocity is mirrored about the total contact normal,
+$\mathbf u \leftarrow \mathbf u - 2(\mathbf u\cdot\mathbf n)\mathbf n$,
+and rotated by a small random angle (so that trajectories do not close into short cycles).
+Obstacles bounce off each other in the same way.
 
-Взаимодействие с роботом устроено несимметрично. Схема расщеплённая: сначала
-двигаются препятствия, затем робот. Для робота препятствие — обычный контакт с
-зазором, вычисленным после его сдвига; робот не может въехать в препятствие, но
-и не обязан отступать. Препятствие, которое упёрлось в робота, отражается и
-остаётся на месте: оно не толкает робота (иначе могло бы вдавить его в стену).
-Любое такое касание фиксируется как столкновение.
+The interaction with the robot is asymmetric. The scheme is split: the obstacles move
+first, then the robot. To the robot, an obstacle is an ordinary contact with a gap computed
+after the obstacle has moved; the robot cannot drive into an obstacle, but it is not
+obliged to back away either. An obstacle that runs into the robot bounces off and stays in
+place: it does not push the robot (otherwise it could press the robot into a wall). Any
+such contact is recorded as a collision.
 
-В статической карте мира подвижных препятствий нет: робот видит их только
-лидаром.
+Moving obstacles are not in the static map of the world: the robot sees them only with the
+lidar.
 
 ---
 
-## 4. Модели сенсоров
+## 4. Sensor models
 
-Реализация: `core/src/sensors.cpp`, трассировка лучей — `core/src/world.cpp`.
+Implementation: `core/src/sensors.cpp`; ray casting is in `core/src/world.cpp`.
 
-### 4.1. Лидар
+### 4.1. Lidar
 
-**Геометрия.** Скан состоит из $N$ лучей с углами
-$\alpha_i = \alpha_{\min} + i\,\Delta\alpha$ в СК сенсора,
-$\alpha_{\min} = -\mathrm{fov}/2$. Для полного оборота $\Delta\alpha = 2\pi/N$;
-для неполного $\Delta\alpha = \mathrm{fov}/(N-1)$, так что крайние лучи идут по
-границам сектора. Направления лучей в СК робота вычисляются один раз; в каждом
-скане они поворачиваются на курс (четыре умножения на луч вместо двух вызовов
-тригонометрии).
+**Geometry.** A scan consists of $N$ rays with angles
+$\alpha_i = \alpha_{\min} + i\,\Delta\alpha$ in the sensor frame,
+$\alpha_{\min} = -\mathrm{fov}/2$. For a full revolution, $\Delta\alpha = 2\pi/N$;
+for a partial one, $\Delta\alpha = \mathrm{fov}/(N-1)$, so the outermost rays run along the
+sector boundaries. The ray directions in the robot frame are computed once; in each scan
+they are rotated by the heading (four multiplications per ray instead of two trigonometric
+calls).
 
-**Трассировка по сетке.** Используется алгоритм Аманатидеса — Ву [3]: луч
-$\mathbf p(t) = \mathbf o + t\,\mathbf d$ в единицах клеток переходит из клетки в
-клетку, каждый раз выбирая ближайшее пересечение с вертикальной или
-горизонтальной границей:
+**Grid traversal.** The Amanatides–Woo algorithm [3] is used: the ray
+$\mathbf p(t) = \mathbf o + t\,\mathbf d$, in cell units, moves from cell to cell, each
+time choosing the nearest crossing with a vertical or horizontal boundary:
 
 $$
 t_x^{\text{next}} = \frac{(i_x + [d_x > 0]) - o_x}{d_x},\qquad
-t_x^{\text{next}} \mathrel{+}= \frac{1}{|d_x|}\ \text{после шага по } x
+t_x^{\text{next}} \mathrel{+}= \frac{1}{|d_x|}\ \text{after a step in } x
 $$
 
-(аналогично по $y$). Дальность до препятствия получается по точке пересечения
-границы клетки — без погрешности дискретизации.
+(and similarly for $y$). The range to the obstacle is obtained from the crossing point with
+the cell boundary, without discretization error.
 
-**Ускорение по полю расстояний.** Для каждой свободной клетки заранее
-вычисляется расстояние Чебышёва $k$ до ближайшей занятой клетки (двухпроходное
-преобразование, точное для этой метрики; край сетки считается занятым).
+**Acceleration with a distance field.** For each free cell, the Chebyshev distance $k$ to
+the nearest occupied cell is computed in advance (a two-pass transform, exact for this
+metric; the edge of the grid counts as occupied).
 
-*Утверждение.* Из любой точки клетки с расстоянием $k$ луч может пройти
-евклидово расстояние $k - 1$ клеток, не попав в занятую клетку.
+*Claim.* From any point of a cell with distance $k$, a ray can travel a Euclidean distance
+of $k - 1$ cells without entering an occupied cell.
 
-*Доказательство.* При перемещении на евклидово расстояние $s$ каждая координата
-точки меняется не более чем на $s$, поэтому индекс клетки по каждой оси меняется
-не более чем на $\lceil s\rceil$. При $s = k - 1$ точка остаётся в клетке на
-расстоянии Чебышёва не более $k-1 < k$ от исходной, а все такие клетки свободны
-по определению $k$. ∎
+*Proof.* Over a Euclidean displacement $s$, each coordinate of the point changes by at most
+$s$, so the cell index along each axis changes by at most $\lceil s\rceil$. For
+$s = k - 1$, the point stays in a cell at a Chebyshev distance of at most $k-1 < k$ from the
+original one, and all such cells are free by the definition of $k$. ∎
 
-Поэтому при $k \ge 2$ луч делает «прыжок» на $(k-1) - 10^{-6}$ клеток (запас
-страхует от ошибок округления) и заново вычисляет параметры обхода; вблизи стен
-алгоритм возвращается к точным шагам. Измеренный выигрыш относительно обычного
-обхода: в 1.5 раза в лабиринте с проходами 1.2 м и в 3.4 раза на пустой арене
-(78 нс на луч в лабиринте). Совпадение с перебором всех клеток и примитивов
-проверено на 6400 случайных лучах (тест `raycast_matches_brute_force`,
-расхождение менее $10^{-9}$ м).
+Therefore, when $k \ge 2$, the ray "jumps" $(k-1) - 10^{-6}$ cells (the margin guards
+against rounding errors) and recomputes the traversal parameters; near walls the algorithm
+returns to exact steps. The measured speedup over plain traversal is 1.5× in a maze with
+1.2 m corridors and 3.4× in an empty arena (78 ns per ray in the maze). Agreement with a
+brute-force check of all cells and primitives was verified on 6400 random rays (test
+`raycast_matches_brute_force`, discrepancy below $10^{-9}$ m).
 
-**Аналитические и подвижные препятствия.** Прямоугольники проверяются методом
-слоёв, круги — решением квадратного уравнения
+**Analytic and moving obstacles.** Rectangles are tested with the slab method and circles by
+solving the quadratic equation
 $t = \mathbf m\cdot\mathbf d - \sqrt{(\mathbf m\cdot\mathbf d)^2 - (|\mathbf m|^2 - R_o^2)}$,
-$\mathbf m = \mathbf c - \mathbf o$. Подвижный круг радиуса $R_o$ на расстоянии
-$d$ закрывает на скане сектор полушириной $\arcsin(R_o/d)$; проверяются только
-лучи этого сектора.
+$\mathbf m = \mathbf c - \mathbf o$. A moving circle of radius $R_o$ at a distance
+$d$ covers a sector of the scan with half-width $\arcsin(R_o/d)$; only the rays in that
+sector are tested.
 
-**Модель измерения.** Для луча с истинной дальностью $\rho < \rho_{\max}$:
+**Measurement model.** For a ray with true range $\rho < \rho_{\max}$:
 
 $$
 z = \operatorname{clamp}\Bigl(Q\bigl(\rho + (\sigma_0 + \sigma_1\rho)\,\varepsilon\bigr),\ \rho_{\min},\ \rho_{\max}\Bigr),
 \qquad \varepsilon \sim \mathcal N(0, 1),
 $$
 
-где $Q$ — квантование с шагом `lidar.resolution`. С вероятностью
-`lidar.dropout_prob` отражение теряется, и тогда, как и при отсутствии
-препятствия в пределах дальности, $z = \rho_{\max}$. По умолчанию
-$\sigma_0 = 1$ см, $\sigma_1 = 0$, шаг квантования 1 мм. Тест
-`lidar_noise_statistics` проверяет нулевое среднее, заданное СКО и долю потерь.
+where $Q$ is quantization with step `lidar.resolution`. With probability
+`lidar.dropout_prob` the reflection is lost, and then, as when there is no obstacle within
+range, $z = \rho_{\max}$. By default,
+$\sigma_0 = 1$ cm, $\sigma_1 = 0$, and the quantization step is 1 mm. The test
+`lidar_noise_statistics` checks for zero mean and the specified standard deviation and
+dropout rate.
 
-### 4.2. Инерциальный модуль
+### 4.2. Inertial measurement unit
 
-Акселерометр измеряет кажущееся ускорение в связанной СК
-$\mathbf f_B = \dot{\mathbf v}_B + \omega\,\mathbf J\,\mathbf v_B$, где
-$\mathbf J\mathbf v = (-v_y, v_x)^{\mathsf T}$ (в установившемся повороте
-$\mathbf f_B = (0, \omega v_x)$ — центростремительное ускорение). Сенсор
-опрашивается раз в период управления $T$ и выдаёт среднее за интервал
-(предынтегрированное измерение):
+The accelerometer measures the proper acceleration in the body frame
+$\mathbf f_B = \dot{\mathbf v}_B + \omega\,\mathbf J\,\mathbf v_B$, where
+$\mathbf J\mathbf v = (-v_y, v_x)^{\mathsf T}$ (in a steady turn
+$\mathbf f_B = (0, \omega v_x)$ is the centripetal acceleration). The sensor is sampled
+once per control period $T$ and outputs the average over the interval (a preintegrated
+measurement):
 
 $$
 \bar{\mathbf f} = \frac{\mathbf v_B(T) - \mathbf v_B(0)}{T} + \frac{1}{T}\sum_{k}\omega_k\,\mathbf J\,\mathbf v_{B,k}\,\Delta t,
@@ -457,32 +455,32 @@ $$
 \bar\omega = \frac{1}{T}\sum_k \omega_k\,\Delta t .
 $$
 
-Шум задан спектральными плотностями, поэтому его статистика не зависит от
-периода опроса:
+The noise is specified by spectral densities, so its statistics do not depend on the
+sampling period:
 
 $$
 z = \bar x + \beta + n,\qquad n \sim \mathcal N\bigl(0,\ N^2/T\bigr),\qquad
 \beta_{k+1} = \beta_k + K_b\sqrt{T}\,\varepsilon_k,\qquad \beta_0 \sim \mathcal N(0, \sigma_{\beta 0}^2),
 $$
 
-где $N$ — плотность белого шума, $K_b$ — интенсивность случайного блуждания
-смещения. По умолчанию для гироскопа $N = 2\cdot10^{-4}$ рад/с/√Гц (СКО отсчёта
-$8.9\cdot10^{-4}$ рад/с при $T = 50$ мс), для акселерометра
-$N = 2\cdot10^{-3}$ м/с²/√Гц.
+where $N$ is the white noise density and $K_b$ is the intensity of the bias random walk. By
+default, $N = 2\cdot10^{-4}$ rad/s/√Hz for the gyroscope (a sample standard deviation of
+$8.9\cdot10^{-4}$ rad/s at $T = 50$ ms), and
+$N = 2\cdot10^{-3}$ m/s²/√Hz for the accelerometer.
 
-### 4.3. Колёсная одометрия
+### 4.3. Wheel odometry
 
-Модель воспроизводит то, что делает прошивка робота, вместе с источниками её ошибок.
+The model reproduces what the robot's firmware does, along with the sources of its errors.
 
-1. Энкодер. Приращение угла колеса за период получает случайную ошибку, дисперсия
-   которой пропорциональна пройденному углу, и квантуется:
+1. Encoder. The wheel angle increment over the period receives a random error whose variance
+   is proportional to the angle traveled, and is quantized:
    $$\tilde\varphi \leftarrow \tilde\varphi + \Delta\varphi + k\sqrt{|\Delta\varphi|}\,\varepsilon,\qquad
    q = \Bigl\lfloor \tilde\varphi\,\frac{n}{2\pi} \Bigr\rfloor,\qquad
-   \Delta\varphi^{\text{изм}} = \frac{2\pi}{n}\,\Delta q ,$$
-   где $n$ — число тиков на оборот (4096). Дробный остаток не теряется: он
-   остаётся в $\tilde\varphi$ до следующего шага.
-2. Счисление пути. Прошивка «знает» радиусы колёс и колею с ошибками калибровки,
-   постоянными в течение эпизода: $\hat r_i = r(1 + e_i)$, $\hat b = b(1 + e_b)$,
+   \Delta\varphi^{\text{meas}} = \frac{2\pi}{n}\,\Delta q ,$$
+   where $n$ is the number of ticks per revolution (4096). The fractional remainder is not
+   lost: it stays in $\tilde\varphi$ until the next step.
+2. Dead reckoning. The firmware "knows" the wheel radii and track width with calibration
+   errors that are constant within an episode: $\hat r_i = r(1 + e_i)$, $\hat b = b(1 + e_b)$,
    $e_i \sim \mathcal N(0, 0.003^2)$, $e_b \sim \mathcal N(0, 0.005^2)$:
    $$\Delta s = \frac{\hat r_R\Delta\varphi_R + \hat r_L\Delta\varphi_L}{2},\qquad
    \Delta\theta = \frac{\hat r_R\Delta\varphi_R - \hat r_L\Delta\varphi_L}{\hat b},$$
@@ -490,401 +488,386 @@ $N = 2\cdot10^{-3}$ м/с²/√Гц.
    y \leftarrow y + \Delta s\sin\bigl(\theta + \tfrac{\Delta\theta}{2}\bigr),\quad
    \theta \leftarrow \theta + \Delta\theta .$$
 
-| Источник ошибки | Характер | Откуда берётся в модели |
+| Error source | Nature | Where it comes from in the model |
 | --- | --- | --- |
-| Квантование энкодера | ограниченная, не копится | целочисленный счётчик тиков |
-| Шум измерения угла | случайное блуждание | слагаемое $k\sqrt{\lvert\Delta\varphi\rvert}\,\varepsilon$ |
-| Ошибка калибровки | систематический дрейф | $e_L$, $e_R$, $e_b$ на эпизод |
-| Проскальзывание колёс | зависит от манёвра | из физики: угол колеса растёт, корпус стоит |
+| Encoder quantization | bounded, does not accumulate | integer tick counter |
+| Angle measurement noise | random walk | the term $k\sqrt{\lvert\Delta\varphi\rvert}\,\varepsilon$ |
+| Calibration error | systematic drift | $e_L$, $e_R$, $e_b$ per episode |
+| Wheel slip | depends on the maneuver | from the physics: the wheel angle grows while the body stands still |
 
-Без шумов счисление расходится с истиной менее чем на 2 мм за 20 с движения; с
-параметрами по умолчанию дрейф в лабиринте составляет в среднем 18 см за эпизод
-(раздел 10).
+Without noise, dead reckoning deviates from the truth by less than 2 mm over 20 s of motion;
+with the default parameters, the drift in a maze averages 18 cm per episode (section 10).
 
-### 4.4. Наблюдения
+### 4.4. Observations
 
-Вектор `proprio` (float32, 15 компонент; индексы — `roversim.obs`):
+The `proprio` vector (float32, 15 components; indices in `roversim.obs`):
 
-| Индекс | Компонента | Источник |
+| Index | Component | Source |
 | --- | --- | --- |
-| 0–2 | угловая скорость, кажущиеся ускорения $x$, $y$ | IMU |
-| 3–4 | скорости левого и правого колёс | энкодеры |
-| 5–6 | линейная и угловая скорость | одометрия |
-| 7–9 | счисленная поза $(x, y, \theta)$ | одометрия |
-| 10–12 | расстояние до цели, косинус и синус её пеленга | истинная поза |
-| 13–14 | косинус и синус пеленга точки маршрута (раздел 5) | истинные поза и карта |
+| 0–2 | angular velocity, proper accelerations $x$, $y$ | IMU |
+| 3–4 | left and right wheel velocities | encoders |
+| 5–6 | linear and angular velocity | odometry |
+| 7–9 | dead-reckoned pose $(x, y, \theta)$ | odometry |
+| 10–12 | distance to the goal, cosine and sine of its bearing | true pose |
+| 13–14 | cosine and sine of the bearing of the route point (section 5) | true pose and map |
 
-Вектор `state` (float64, 12 компонент; индексы — `roversim.gt`) содержит истинное
-состояние: позу, скорости корпуса и колёс, цель, среднюю силу давления стен,
-оставшийся путь. Он предназначен для наград, метрик и отладки.
+The `state` vector (float64, 12 components; indices in `roversim.gt`) contains the true
+state: the pose, body and wheel velocities, goal, average wall pressure force and remaining
+path. It is intended for rewards, metrics and debugging.
 
-### 4.5. Генератор случайных чисел
+### 4.5. Random number generator
 
-Стандартные распределения C++ дают разные последовательности в разных
-библиотеках, поэтому генератор реализован в проекте (`core/include/roversim/rng.hpp`):
-xoshiro256++ [4] с развёрткой состояния через SplitMix64; равномерное число на
-$[0,1)$ берётся из 53 старших бит; нормальное — полярным методом Марсальи
-(из трансцендентных функций нужен только логарифм).
+The standard C++ distributions give different sequences in different libraries, so the
+generator is implemented in the project (`core/include/roversim/rng.hpp`): xoshiro256++ [4]
+with state expansion through SplitMix64; a uniform number on $[0,1)$ is taken from the 53
+most significant bits; a normal number is generated with Marsaglia's polar method (the only
+transcendental function it needs is the logarithm).
 
-У каждого источника случайности свой поток, получаемый из seed эпизода и номера
-потока: выбор старта и цели, шум лидара, IMU, одометрии, подвижные препятствия.
-За одно измерение сенсор потребляет фиксированное количество случайных чисел, не
-зависящее от сцены. Поэтому, например, изменение числа лучей лидара не сдвигает
-шум IMU, а прогоны с разным управлением получают один и тот же шум — это
-позволяет сравнивать алгоритмы попарно.
+Each source of randomness has its own stream, derived from the episode seed and the stream
+number: start and goal selection, lidar noise, IMU noise, odometry noise, and moving
+obstacles. For each measurement, a sensor consumes a fixed amount of random numbers that
+does not depend on the scene. As a result, for example, changing the number of lidar rays
+does not shift the IMU noise, and runs with different controls receive the same noise, which
+makes paired comparisons of algorithms possible.
 
 ---
 
-## 5. Задача навигации и награда
+## 5. Navigation task and reward
 
-Реализация: `core/src/simulator.cpp`, `core/src/navgrid.cpp`.
+Implementation: `core/src/simulator.cpp`, `core/src/navgrid.cpp`.
 
-**Эпизод.** При `reset(seed)` выбираются старт и цель. Клетка сетки проходима,
-если круг радиуса $R$ плюс запас `task.spawn_clearance` с центром в её центре
-свободен. Из 4-связных областей проходимых клеток оставляется наибольшая, и
-обе точки берутся из неё — цель всегда достижима. Расстояние между ними — не
-менее `task.min_goal_distance`.
+**Episode.** `reset(seed)` selects a start and a goal. A grid cell is traversable if a circle
+of radius $R$ plus the margin `task.spawn_clearance` centered at the cell center is free. Of
+the 4-connected regions of traversable cells, the largest is kept, and both points are taken
+from it, so the goal is always reachable. The distance between them is at least
+`task.min_goal_distance`.
 
-**Кратчайшие пути.** От цели по проходимым клеткам распространяется волна
-Дейкстры (8 соседей, диагональ длиной $\sqrt2$, без срезания углов). Вместо кучи
-используются «корзины» шириной в одну клетку (алгоритм Дайела [5]): длина любого
-ребра не меньше ширины корзины, поэтому релаксация из корзины $b$ попадает только
-в корзины с большим номером, клетки текущей корзины окончательны, а сложность
-линейна. Построение поля для лабиринта 144×144 клетки занимает 0.25 мс.
+**Shortest paths.** A Dijkstra wavefront propagates from the goal over the traversable cells
+(8 neighbors, diagonals of length $\sqrt2$, no corner cutting). Instead of a heap, "buckets"
+one cell wide are used (Dial's algorithm [5]): the length of any edge is at least the bucket
+width, so relaxation from bucket $b$ reaches only higher-numbered buckets, the cells of the
+current bucket are final, and the complexity is linear. Building the field for a 144×144 cell
+maze takes 0.25 ms.
 
-Расстояние $D(\mathbf p)$ от произвольной точки до цели — билинейная
-интерполяция поля по центрам четырёх соседних клеток, поэтому оно меняется
-непрерывно.
+The distance $D(\mathbf p)$ from an arbitrary point to the goal is a bilinear interpolation
+of the field over the centers of the four neighboring cells, so it changes continuously.
 
-**Награда** за шаг управления:
+**Reward** per control step:
 
 $$
 r_t = w_p\bigl(D(\mathbf p_{t-1}) - D(\mathbf p_t)\bigr) - c_{\text{step}}
-- c_{\text{coll}}\,[\text{столкновение}] + r_{\text{goal}}\,[\text{цель достигнута}],
+- c_{\text{coll}}\,[\text{collision}] + r_{\text{goal}}\,[\text{goal reached}],
 $$
 
-по умолчанию $w_p = 1$ на метр, $c_{\text{step}} = 0.01$, $c_{\text{coll}} = 5$,
-$r_{\text{goal}} = 10$. Слагаемое прогресса — потенциальная функция [6]: сумма по
-эпизоду равна сокращению расстояния до цели и не меняет оптимальную политику, но
-даёт плотный сигнал. В лабиринте принципиально, что $D$ — длина пути, а не
-расстояние по прямой: прямая упирается в стену. Эпизод завершается при достижении
-цели ($\lVert\mathbf p - \mathbf g\rVert < 0.3$ м), при столкновении (если
-`task.terminate_on_collision`) и прерывается по лимиту шагов.
+by default $w_p = 1$ per meter, $c_{\text{step}} = 0.01$, $c_{\text{coll}} = 5$,
+$r_{\text{goal}} = 10$. The progress term is a potential function [6]: its sum over an
+episode equals the reduction in distance to the goal and does not change the optimal policy,
+but it provides a dense signal. In a maze it is essential that $D$ is the path length, not
+the straight-line distance: a straight line runs into a wall. The episode terminates when the
+goal is reached ($\lVert\mathbf p - \mathbf g\rVert < 0.3$ m) or on collision (if
+`task.terminate_on_collision` is set), and is truncated at the step limit.
 
-**Подсказка маршрута.** В наблюдение входит направление на точку кратчайшего
-пути в `task.lookahead` метрах впереди. При построении поля для каждой клетки
-запоминается следующая клетка на пути к цели; подсказка указывает на самую
-дальнюю точку этого пути (в пределах $3\cdot$lookahead), видимую из положения
-робота по прямой. Вдоль кратчайшего пути видимость пропадает один раз — за
-углом, — поэтому граница находится двоичным поиском. Если цель видна, подсказка
-смотрит прямо на неё. Так глобальный планировщик сообщает локальному, куда ехать;
-для обучаемой политики это делает задачу марковской (раздел 9).
+**Path hint.** The observation includes the direction to a point on the shortest path
+`task.lookahead` meters ahead. When the field is built, the next cell on the way to the goal
+is stored for each cell; the hint points to the farthest point of this path (within
+$3\cdot$lookahead) that is in the robot's line of sight. Along the shortest path, visibility
+is lost once, around a corner, so the boundary is found by binary search. If the goal is
+visible, the hint points straight at it. This is how the global planner tells the local one
+where to go; for a learned policy, it makes the task Markovian (section 9).
 
-**Метрика SPL** (Success weighted by Path Length [7]) по $n$ эпизодам:
+**SPL metric** (Success weighted by Path Length [7]) over $n$ episodes:
 
 $$
 \mathrm{SPL} = \frac1n\sum_{j=1}^{n} S_j\,\frac{\ell_j}{\max(\ell_j, p_j)},
 $$
 
-где $S_j \in \{0,1\}$ — успех, $\ell_j$ — длина кратчайшего пути от старта
-(`Simulator::shortest_path_length`), $p_j$ — фактически пройденный путь.
+where $S_j \in \{0,1\}$ is success, $\ell_j$ is the length of the shortest path from the start
+(`Simulator::shortest_path_length`), and $p_j$ is the path actually traveled.
 
 ---
 
-## 6. Системный слой: буферы, IPC, биндинги
+## 6. System layer: buffers, IPC, bindings
 
-### 6.1. Буферы наблюдений и биндинги
+### 6.1. Observation buffers and bindings
 
-Симулятор пишет наблюдения в три непрерывных буфера. Указатели на них либо
-смотрят в собственную память объекта, либо заданы извне (`Simulator::Buffers`) —
-так один и тот же код пишет в строку пакетного массива или прямо в сегмент
-разделяемой памяти.
+The simulator writes observations to three contiguous buffers. The pointers to them either
+refer to the object's own memory or are supplied from outside (`Simulator::Buffers`), so the
+same code writes to a row of a batch array or directly to a shared-memory segment.
 
-Python-модуль (`python/bindings.cpp`) отдаёт буферы как массивы NumPy,
-созданные поверх памяти C++: массив не владеет данными (`owndata = False`),
-ссылается на объект-владелец (`base`), удерживая его от удаления, и защищён от
-записи. `torch.from_numpy` создаёт тензор поверх той же памяти. Таким образом от
-ядра до тензора нет ни одного копирования; первая копия возникает там, где
-она нужна по смыслу (нормировка признаков, буфер траекторий).
+The Python module (`python/bindings.cpp`) exposes the buffers as NumPy arrays created on top
+of C++ memory: an array does not own its data (`owndata = False`), refers to the owning object
+(`base`) to keep it alive, and is write-protected. `torch.from_numpy` creates a tensor on top
+of the same memory. There is thus not a single copy between the core and the tensor; the first
+copy appears where it is actually needed (feature normalization, trajectory buffer).
 
-Обратная сторона — данные в таком массиве меняются при следующем шаге. Среда
-`RoverEnv` по умолчанию возвращает копии (их ждут буферы воспроизведения и
-стандартные обёртки), а режим без копирования включается явно.
+The downside is that the data in such an array changes on the next step. By default, the
+`RoverEnv` environment returns copies (replay buffers and standard wrappers expect them), and
+the zero-copy mode is enabled explicitly.
 
-На время `reset()` и `step()` блокировка интерпретатора (GIL) отпускается.
+During `reset()` and `step()`, the interpreter lock (GIL) is released.
 
-### 6.2. Пакетный симулятор
+### 6.2. Batch simulator
 
-`VecSimulator` (`core/src/vec_simulator.cpp`) хранит $N$ независимых
-симуляторов, которые пишут наблюдения в общие массивы $[N \times \text{dim}]$.
-Шаг выполняется в пуле потоков: диапазон сред делится на равные непрерывные
-куски, вызывающий поток берёт первый. Рабочие потоки перед засыпанием
-кратковременно ждут активно — шаги следуют один за другим, и это убирает
-задержку пробуждения, сравнимую с длительностью шага.
+`VecSimulator` (`core/src/vec_simulator.cpp`) holds $N$ independent simulators that write
+observations to shared arrays of shape $[N \times \text{dim}]$. A step is executed in a thread
+pool: the range of environments is divided into equal contiguous chunks, and the calling
+thread takes the first one. Before going to sleep, worker threads briefly busy-wait: steps
+follow one another, and this removes a wake-up latency comparable to the step duration.
 
-Среды не разделяют изменяемого состояния, а seed эпизода среды $i$ с номером $k$
-равен $\operatorname{mix}(\operatorname{mix}(s + c\,(i+1)) + k)$, поэтому
-результат не зависит от числа потоков (тест
-`vec_simulator_is_independent_of_thread_count`). Статические данные — мир и
-навигационная сетка — разделяются между средами. Завершившаяся среда
-перезапускается в том же вызове; её наблюдение уже относится к новому эпизоду.
+Environments share no mutable state, and the seed of episode number $k$ of environment $i$ is
+$\operatorname{mix}(\operatorname{mix}(s + c\,(i+1)) + k)$, so the result does not depend on
+the number of threads (test `vec_simulator_is_independent_of_thread_count`). Static data, the
+world and the navigation grid, is shared between environments. A finished environment restarts
+within the same call; its observation already belongs to the new episode.
 
-### 6.3. Разделяемая память
+### 6.3. Shared memory
 
-Реализация: `core/include/roversim/shm.hpp`, `core/src/shm.cpp`.
+Implementation: `core/include/roversim/shm.hpp`, `core/src/shm.cpp`.
 
-Сегмент POSIX (`shm_open`) состоит из заголовка и трёх блоков данных, выровненных
-на 64 байта. Заголовок содержит только типы фиксированной ширины.
+A POSIX segment (`shm_open`) consists of a header and three data blocks aligned to 64 bytes.
+The header contains only fixed-width types.
 
-| Смещение | Поле | Тип | Кто пишет |
+| Offset | Field | Type | Written by |
 | --- | --- | --- | --- |
-| 0 | `magic` («RSIM»; записывается последним — признак готовности) | u32 | сервер |
-| 4, 8, 16 | `version`, `total_bytes`, `server_pid` | u32, u64, i64 | сервер |
-| 24–32 | `num_rays`, `proprio_dim`, `state_dim` | u32 × 3 | сервер |
-| 40–56 | смещения блоков `state`, `proprio`, `lidar` | u64 × 3 | сервер |
-| 64–152 | период управления, геометрия лидара, размеры и кинематика робота | f64 × 12 | сервер |
-| 192 | `cmd_seq` — номер команды (futex-слово) | atomic u32 | клиент |
-| 196–256 | команда, флаги, seed, действие, старт, цель | u32, u64, f64 | клиент |
-| 320 | `ack_seq` — номер выполненной команды (futex-слово) | atomic u32 | сервер |
-| 324–352 | статус, награда, время, счётчики шагов и эпизодов | u32, f64, u64 | сервер |
-| 360 | текст ошибки (96 байт) | char[] | сервер |
-| 512 | `state_seq` — счётчик seqlock | atomic u32 | сервер |
-| 576… | блоки: `state` f64[12], `proprio` f32[15], `lidar` f32[num_rays] | | сервер |
+| 0 | `magic` ("RSIM"; written last, as a readiness flag) | u32 | server |
+| 4, 8, 16 | `version`, `total_bytes`, `server_pid` | u32, u64, i64 | server |
+| 24–32 | `num_rays`, `proprio_dim`, `state_dim` | u32 × 3 | server |
+| 40–56 | offsets of the `state`, `proprio`, `lidar` blocks | u64 × 3 | server |
+| 64–152 | control period, lidar geometry, robot dimensions and kinematics | f64 × 12 | server |
+| 192 | `cmd_seq`: command number (futex word) | atomic u32 | client |
+| 196–256 | command, flags, seed, action, start, goal | u32, u64, f64 | client |
+| 320 | `ack_seq`: number of the executed command (futex word) | atomic u32 | server |
+| 324–352 | status, reward, time, step and episode counters | u32, f64, u64 | server |
+| 360 | error text (96 bytes) | char[] | server |
+| 512 | `state_seq`: seqlock counter | atomic u32 | server |
+| 576… | blocks: `state` f64[12], `proprio` f32[15], `lidar` f32[num_rays] | | server |
 
-Поля, которые пишут разные процессы, лежат в разных линиях кэша.
+Fields written by different processes are on different cache lines.
 
-**Протокол «запрос — ответ».**
+**Request–response protocol.**
 
 ```
-клиент                                        сервер
-записать команду и действие
-cmd_seq ← cmd_seq + 1; futex_wake   ───────►  проснуться, выполнить reset/step
-                                              (симулятор пишет наблюдения прямо в сегмент)
-проснуться                          ◄───────  ack_seq ← cmd_seq; futex_wake
-читать наблюдения по указателю
+client                                        server
+write the command and action
+cmd_seq ← cmd_seq + 1; futex_wake   ───────►  wake up, execute reset/step
+                                              (the simulator writes observations directly into the segment)
+wake up                             ◄───────  ack_seq ← cmd_seq; futex_wake
+read observations through a pointer
 ```
 
-Обе стороны сначала ждут активно (по умолчанию до 200 мкс) и только потом
-засыпают на futex: при непрерывном обмене партнёр почти всегда успевает ответить
-за время спина, и системных вызовов ожидания нет. Время активного ожидания
-настраивается (`ShmServer::set_spin_time`, `ShmClient::set_spin_time`, флаг
-сервера `--spin-us`). Запись счётчика выполняется с порядком `release`,
-чтение — `acquire`, поэтому данные команды и ответа видны другой стороне
-полностью. Поскольку обмен строго поочерёдный, читатель и писатель наблюдений
-никогда не работают одновременно.
+Both sides first busy-wait (up to 200 µs by default) and only then go to sleep on the futex:
+under continuous exchange, the partner almost always responds during the spin, and there are
+no waiting system calls. The busy-wait time is configurable (`ShmServer::set_spin_time`,
+`ShmClient::set_spin_time`, the server flag `--spin-us`). The counter is written with
+`release` ordering and read with `acquire`, so the command and response data are fully visible
+to the other side. Since the exchange is strictly alternating, the reader and writer of the
+observations never work at the same time.
 
-**Сторонние наблюдатели** (журналирование, визуализация) подключаются в режиме
-«только чтение» и получают согласованные снимки через seqlock: сервер делает
-счётчик `state_seq` нечётным перед записью и чётным после; читатель копирует
-данные и повторяет попытку, если счётчик был нечётным или изменился.
+**Third-party observers** (logging, visualization) connect in read-only mode and get
+consistent snapshots through a seqlock: the server makes the `state_seq` counter odd before
+writing and even afterward; the reader copies the data and retries if the counter was odd or
+has changed.
 
-**Отказы.** Сегмент, оставшийся от аварийно завершившегося сервера, заменяется
-(проверяется, жив ли процесс с записанным PID). Некорректная команда (например,
-старт внутри стены) не роняет сервер: клиент получает исключение с текстом
-ошибки. При остановке сервера `magic` обнуляется, и ожидающий клиент получает
-исключение вместо зависания.
+**Failures.** A segment left behind by a crashed server is replaced (the server checks whether
+the process with the recorded PID is alive). An invalid command (for example, a start inside a
+wall) does not bring down the server: the client gets an exception with the error text. When
+the server stops, `magic` is zeroed, and a waiting client gets an exception instead of
+hanging.
 
-**Измерения.** Стоимость транспорта измеряется парно: для каждого шага берётся
-время запроса у клиента и время, которое сервер потратил на сам шаг (он сообщает
-его через `ShmServer::last_command_seconds`); их разность — публикация команды,
-пробуждение сервера, публикация ответа и пробуждение клиента. Сравнивать медианы
-двух отдельных прогонов (через сегмент и в одном процессе) нельзя: искомая
-величина на два порядка меньше шага симуляции и тонет в дрейфе частоты
-процессора — такая оценка давала от −6 до +2 мкс.
+**Measurements.** The transport cost is measured in pairs: for each step, the request time at
+the client is compared with the time the server spent on the step itself (which it reports
+through `ShmServer::last_command_seconds`); the difference is the publication of the command,
+the server wake-up, the publication of the response and the client wake-up. Comparing the
+medians of two separate runs (through the segment and in a single process) does not work: the
+quantity of interest is two orders of magnitude smaller than a simulation step and is lost in
+CPU frequency drift; such an estimate gave anywhere from −6 to +2 µs.
 
-| Режим обмена (360 лучей, шаг ≈ 45 мкс) | Задержка запроса, медиана | Транспорт, медиана | Транспорт, 99 % |
+| Exchange mode (360 rays, step ≈ 45 µs) | Request latency, median | Transport, median | Transport, 99% |
 | --- | --- | --- | --- |
-| Запросы подряд: обе стороны в активном ожидании | 45 мкс | 0.5 мкс | 1–6 мкс |
-| Клиент занят 1 мс между запросами: сервер спит на futex | 100 мкс | 40–48 мкс | 160–290 мкс |
-| То же, время активного ожидания сервера 5 мс | 48 мкс | 0.6 мкс | 20–180 мкс |
+| Back-to-back requests: both sides busy-wait | 45 µs | 0.5 µs | 1–6 µs |
+| Client busy for 1 ms between requests: the server sleeps on the futex | 100 µs | 40–48 µs | 160–290 µs |
+| Same, server busy-wait time 5 ms | 48 µs | 0.6 µs | 20–180 µs |
 
-Диапазоны — разброс между шестью запусками `roversim_bench`; медианы устойчивы, а
-99-й процентиль определяется вытеснением потоков на общей виртуальной машине.
+The ranges are the spread across six runs of `roversim_bench`; the medians are stable, while
+the 99th percentile is determined by thread preemption on a shared virtual machine.
 
-Половина микросекунды — это два системных вызова `futex_wake` без ожидающих
-(по 0.18 мкс на той же машине) и переход двух линий кэша между ядрами. Во втором
-режиме к ним добавляется пробуждение спящего потока планировщиком ОС, а сам шаг
-после сна идёт медленнее (55 мкс вместо 45 — по-видимому, из-за остывшего кэша).
-Отсюда практическое правило: если клиент между шагами считает дольше времени
-активного ожидания, а задержка важна, это время нужно увеличить — ценой ядра,
-занятого ожиданием. Результаты обмена побитно совпадают с симуляцией в процессе
-(тест `shared_memory_matches_in_process_simulation`).
+Half a microsecond is two `futex_wake` system calls with no waiters (0.18 µs each on the same
+machine) and the transfer of two cache lines between cores. In the second mode, the OS
+scheduler's wake-up of the sleeping thread is added, and the step itself runs slower after the
+sleep (55 µs instead of 45, apparently because the cache has gone cold). This gives a
+practical rule: if the client computes for longer than the busy-wait time between steps and
+latency matters, increase that time, at the cost of a core occupied by waiting. The results of
+the exchange match in-process simulation bit for bit (test
+`shared_memory_matches_in_process_simulation`).
 
-### 6.4. Визуализация
+### 6.4. Visualization
 
-Визуализация отделена от симуляции: без её вызовов ядро работает в
-headless-режиме.
+Visualization is separate from simulation: without calls to it, the core runs headless.
 
-* `viz::Renderer` — программный растеризатор вида сверху; кадр RGB используется
-  как `rgb_array` в Gymnasium и выводится в терминал цветными полублоками
+* `viz::Renderer` is a software rasterizer with a top-down view; the RGB frame is used as
+  `rgb_array` in Gymnasium and printed to the terminal as colored half-blocks
   (`viz::to_ansi`).
-* `viz::WebViewer` — встроенный HTTP/WebSocket-сервер (RFC 6455; SHA-1 и Base64
-  для рукопожатия реализованы в проекте). Один фоновый поток обслуживает
-  соединения через `poll()`. Поток симуляции только кладёт готовый бинарный кадр
-  в общий слот, рассылкой занимается сервер, поэтому медленный браузер не
-  тормозит симуляцию. Если зрителей нет, вызов `publish()` стоит десятки
-  наносекунд. Браузер может отправлять команды ручного управления.
+* `viz::WebViewer` is a built-in HTTP/WebSocket server (RFC 6455; SHA-1 and Base64 for the
+  handshake are implemented in the project). A single background thread serves the connections
+  through `poll()`. The simulation thread only puts a finished binary frame into a shared
+  slot, and the server does the sending, so a slow browser does not slow down the simulation.
+  With no viewers, a `publish()` call costs tens of nanoseconds. The browser can send manual
+  control commands.
 
-### 6.5. Детерминизм
+### 6.5. Determinism
 
-Гарантия: при одинаковых конфигурации, мире, seed и последовательности действий
-траектория и показания сенсоров совпадают бит в бит. Она обеспечивается так:
+The guarantee: with the same configuration, world, seed and sequence of actions, the trajectory
+and sensor readings match bit for bit. It is provided as follows:
 
-* фиксированный шаг по времени; симулятор не обращается к часам;
-* собственный генератор случайных чисел и распределения (раздел 4.5);
-* флаг `-ffp-contract=off` запрещает слияние $a\cdot b + c$ в одну операцию FMA,
-  иначе результат зависел бы от набора инструкций процессора; `-ffast-math` не
-  используется;
-* приведение угла к $[-\pi, \pi]$ через `std::remainder` и корень через `sqrt` —
-  точные по IEEE-754 операции;
-* в пакетном режиме среды не разделяют изменяемого состояния.
+* a fixed time step; the simulator does not access the clock;
+* a custom random number generator and distributions (section 4.5);
+* the flag `-ffp-contract=off` forbids fusing $a\cdot b + c$ into a single FMA operation,
+  otherwise the result would depend on the processor's instruction set; `-ffast-math` is not
+  used;
+* angle wrapping to $[-\pi, \pi]$ with `std::remainder` and roots with `sqrt`, which are exact
+  operations under IEEE 754;
+* in batch mode, environments share no mutable state.
 
-Проверяется тестами: повторный прогон (`simulation_is_deterministic`), пакет сред
-при разном числе потоков, обмен через разделяемую память, прогон с подвижными
-препятствиями. Между платформами возможны расхождения в последнем разряде из-за
-реализаций `sin`, `cos`, `log` в libm.
+The tests cover a repeated run (`simulation_is_deterministic`), a batch of environments with
+different numbers of threads, exchange through shared memory, and a run with moving obstacles.
+Across platforms, results may differ in the last digit because of the `sin`, `cos` and `log`
+implementations in libm.
 
 ---
 
-## 7. SLAM: карта занятости и локализация
+## 7. SLAM: occupancy map and localization
 
-Реализация: `core/src/nav/occupancy_grid.cpp`, `core/src/nav/slam.cpp`.
+Implementation: `core/src/nav/occupancy_grid.cpp`, `core/src/nav/slam.cpp`.
 
-### 7.1. Карта занятости
+### 7.1. Occupancy map
 
-Карта — сетка клеток $m_j$, для каждой оценивается вероятность занятости
-$p(m_j \mid z_{1:t}, x_{1:t})$ по сканам $z$ из известных поз $x$. При обычных
-допущениях (клетки независимы, наблюдения условно независимы) байесовское
-обновление в лог-шансах $l = \ln\frac{p}{1-p}$ сводится к сложению [8]:
+The map is a grid of cells $m_j$; for each one, the occupancy probability
+$p(m_j \mid z_{1:t}, x_{1:t})$ is estimated from scans $z$ taken at known poses $x$. Under the
+usual assumptions (cells are independent, observations are conditionally independent), the
+Bayesian update in log-odds $l = \ln\frac{p}{1-p}$ reduces to addition [8]:
 
 $$
 l_t(m_j) = l_{t-1}(m_j) + \ln\frac{p(m_j \mid z_t, x_t)}{1 - p(m_j \mid z_t, x_t)} - l_0 ,
 $$
 
-где $l_0 = 0$ (априорная вероятность 0.5). Обратная модель сенсора для лидара:
+where $l_0 = 0$ (a prior probability of 0.5). The inverse sensor model for the lidar is:
 
 $$
 \Delta l(m_j) =
 \begin{cases}
-+\,l_{\text{hit}} = 0.85 & \text{луч закончился в клетке } (p \approx 0.70),\\
--\,l_{\text{miss}} = 0.40 & \text{луч прошёл через клетку } (p \approx 0.40),\\
-0 & \text{клетка лучом не затронута.}
++\,l_{\text{hit}} = 0.85 & \text{the ray ended in the cell } (p \approx 0.70),\\
+-\,l_{\text{miss}} = 0.40 & \text{the ray passed through the cell } (p \approx 0.40),\\
+0 & \text{the ray did not touch the cell.}
 \end{cases}
 $$
 
-Значения ограничены отрезком $[l_{\min}, l_{\max}] = [-2.0,\ 3.5]$. Ограничение не
-даёт карте стать «самоуверенной» и позволяет ей забывать: клетка, откуда ушёл
-объект, освобождается за несколько сканов. Клетка считается занятой при $l > 0.6$
-($p > 0.65$), свободной при $l < -0.6$, иначе — неразведанной.
+The values are clamped to the interval $[l_{\min}, l_{\max}] = [-2.0,\ 3.5]$. The clamping
+keeps the map from becoming "overconfident" and lets it forget: a cell that an object has left
+becomes free within a few scans. A cell is considered occupied when $l > 0.6$
+($p > 0.65$), free when $l < -0.6$, and unexplored otherwise.
 
-За один скан каждая клетка обновляется не более одного раза, причём «занято»
-имеет приоритет над «свободно»: сначала отмечаются клетки отражений, затем
-трассируется свободное пространство, пропуская уже отмеченные клетки. Это
-соответствует допущению о независимости сканов, а не отдельных лучей.
+Each cell is updated at most once per scan, and "occupied" takes priority over "free": the
+reflection cells are marked first, then free space is traced, skipping the cells already
+marked. This matches the assumption that scans, rather than individual rays, are independent.
 
-**Память попаданий.** Два вида наблюдений неравноценны. Отражение — прямое
-свидетельство препятствия. Вывод «луч прошёл сквозь клетку» — косвенное: он
-верен лишь с точностью до ошибки позы, а она (≈ 2 см) сравнима с половиной
-клетки. Хуже всего приходится стене, вдоль грани которой идут лучи: когда робот
-огибает её торец, лучи скользят по грани почти вплотную, трассировка проходит по
-клеткам самой стены, и за полсекунды (десяток сканов) стена исчезает с карты.
-Планировщик прокладывает маршрут «сквозь» неё, робот едет туда, видит стену
-заново, возвращается — и так по кругу, пока не истечёт время эпизода.
+**Hit memory.** The two kinds of observation are not equal. A reflection is direct evidence of
+an obstacle. The conclusion "the ray passed through the cell" is indirect: it is only correct
+up to the pose error, which (≈ 2 cm) is comparable to half a cell. Walls with rays running
+along their face suffer the most: as the robot rounds the end of a wall, the rays graze its
+face almost flush, the tracing passes through the cells of the wall itself, and within half a
+second (about ten scans) the wall disappears from the map. The planner lays a route "through"
+it, the robot goes there, sees the wall again, returns, and so on in a loop until the episode
+time runs out.
 
-Поэтому клетка помнит до 200 попаданий, и наблюдение «свободно» сначала гасит
-одно из них и лишь затем начинает снижать оценку:
+A cell therefore remembers up to 200 hits, and a "free" observation first cancels one of them
+and only then starts to lower the estimate:
 
 $$
-\text{«свободно»:}\quad
+\text{“free”:}\quad
 \begin{cases}
 h \leftarrow h - 1, & h > 0,\\
 l \leftarrow \max(l - l_{\text{miss}},\ l_{\min}), & h = 0,
 \end{cases}
 \qquad
-\text{«занято»:}\quad h \leftarrow \min(h + 1,\ 200)\ \text{при } l = l_{\max}.
+\text{“occupied”:}\quad h \leftarrow \min(h + 1,\ 200)\ \text{if } l = l_{\max}.
 $$
 
-Запоминаются только попадания, подтверждающие уже уверенно занятую клетку
-($l = l_{\max}$). У стены таких сотни; у объекта, проезжающего через клетку за
-несколько сканов, их нет, и его след на карте стирается так же быстро, как
-раньше. Забывание сохраняется, но его время пропорционально тому, как долго
-клетка наблюдалась занятой (не более 10 с непрерывных наблюдений «свободно»).
-Измеренный эффект (раздел 10.2): доля ошибочно свободных клеток стен падает с
-2.8 % до 1.6 %, а число эпизодов, в которых робот не дошёл до цели, в трёх
-конфигурациях стека — с 7 из 600 до 2 из 600.
+Only hits that confirm a cell that is already confidently occupied ($l = l_{\max}$) are
+remembered. A wall has hundreds of these; an object that passes through a cell in a few scans
+has none, and its trace on the map is erased as quickly as before. Forgetting is preserved, but
+its time is proportional to how long the cell was observed as occupied (at most 10 s of
+continuous "free" observations). The measured effect (section 10.2): the share of wall cells
+wrongly marked as free drops from 2.8% to 1.6%, and the number of episodes in which the robot
+did not reach the goal, across three stack configurations, from 7 out of 600 to 2 out of 600.
 
-### 7.2. Алгоритм Брезенхема
+### 7.2. Bresenham's algorithm
 
-Клетки вдоль луча перечисляет алгоритм Брезенхема [9]. Его идея — двигаться по
-одной клетке вдоль «длинной» оси и накапливать в целочисленной переменной
-отклонение идеальной линии по «короткой» оси; когда накопилась целая клетка,
-делается шаг и по ней. В классическом виде для отрезка между центрами клеток
-$(x_0, y_0) \to (x_1, y_1)$ при $\Delta x \ge \Delta y \ge 0$:
+The cells along a ray are enumerated with Bresenham's algorithm [9]. Its idea is to move one
+cell at a time along the "long" axis and accumulate the deviation of the ideal line along the
+"short" axis in an integer variable; when a whole cell has accumulated, a step is made along
+that axis too. In its classical form, for a segment between cell centers
+$(x_0, y_0) \to (x_1, y_1)$ with $\Delta x \ge \Delta y \ge 0$:
 
 ```
 err ← 2·Δy − Δx
-для x от x0 до x1:
-    отметить (x, y)
-    если err > 0:  y ← y + 1;  err ← err − 2·Δx
+for x from x0 to x1:
+    mark (x, y)
+    if err > 0:  y ← y + 1;  err ← err − 2·Δx
     err ← err + 2·Δy
 ```
 
-В проекте используется вариант с **точной инициализацией ошибки**. Концы луча
-заданы не центрами клеток, а реальными координатами, которые хранятся в
-фиксированной точке с шагом $1/256$ клетки: $(X_0, Y_0)$, $(X_1, Y_1)$. Для
-столбца с центром $x_c$ ордината линии равна
+The project uses a variant with **exact error initialization**. The ends of a ray are given not
+by cell centers but by real coordinates, stored in fixed point with a step of $1/256$ of a
+cell: $(X_0, Y_0)$, $(X_1, Y_1)$. For a column with center $x_c$, the ordinate of the line is
 
 $$
 y(x_c) = Y_0 + \frac{\Delta Y}{|\Delta X|}\,|x_c - X_0| = \frac{A}{|\Delta X|},\qquad
 A = Y_0\,|\Delta X| + \Delta Y\,|x_c - X_0| .
 $$
 
-Строка клетки — $\lfloor A / (256\,|\Delta X|) \rfloor$, остаток от деления и есть
-накопитель ошибки. При переходе к следующему столбцу $A$ увеличивается на
-$256\,\Delta Y$, и поскольку $|\Delta Y| \le |\Delta X|$, строка меняется не более
-чем на единицу — та же целочисленная схема «прибавить и сравнить», что у
-классического алгоритма, но линия проходит по клеткам, в которых луч
-действительно находится в середине каждого столбца. Тест
-`occupancy_grid_traces_rays_with_bresenham` проверяет набор клеток для
-горизонтального и диагонального лучей.
+The row of the cell is $\lfloor A / (256\,|\Delta X|) \rfloor$, and the remainder of the
+division is the error accumulator. When moving to the next column, $A$ increases by
+$256\,\Delta Y$, and since $|\Delta Y| \le |\Delta X|$, the row changes by at most one. This is
+the same integer "add and compare" scheme as in the classical algorithm, but the line passes
+through the cells in which the ray actually lies at the middle of each column. The test
+`occupancy_grid_traces_rays_with_bresenham` checks the set of cells for horizontal and diagonal
+rays.
 
-### 7.3. Учёт угла падения
+### 7.3. Accounting for the angle of incidence
 
-Луч, идущий почти вдоль стены, на последних метрах находится от неё в
-сантиметрах. Оценка позы имеет погрешность того же порядка (сантиметры, доли
-градуса), поэтому такой луч при построении карты легко «промахивается» и
-рисуется по клеткам самой стены, помечая их свободными.
+Over its last few meters, a ray running almost along a wall is only centimeters away from it.
+The pose estimate has an error of the same order (centimeters, fractions of a degree), so
+during mapping such a ray easily "misses" and is drawn over the cells of the wall itself,
+marking them as free.
 
-Поэтому свободным помечается только участок луча, удалённый от поверхности
-больше чем на $c = 1.5$ клетки: хвост длиной $c/\sin\gamma$ пропускается, где
-$\gamma$ — угол между лучом и поверхностью. Касательная к поверхности оценивается
-по соседним точкам скана, если их дальности близки:
+For this reason, only the part of the ray that is farther than $c = 1.5$ cells from the surface
+is marked as free: a tail of length $c/\sin\gamma$ is skipped, where $\gamma$ is the angle
+between the ray and the surface. The tangent to the surface is estimated from neighboring scan
+points if their ranges are close:
 
 $$
 \sin\gamma_i = \frac{\lvert \mathbf d_i \times (\mathbf p_{i+1} - \mathbf p_{i-1})\rvert}{\lVert \mathbf p_{i+1} - \mathbf p_{i-1}\rVert}.
 $$
 
-Для луча по нормали пропускаются полторы клетки перед стеной, для скользящего под
-углом 10° — около девяти.
+For a ray along the normal, one and a half cells before the wall are skipped; for a ray grazing
+at 10°, about nine.
 
-Эффект измеряется так: после эпизода для каждой истинной клетки поверхности
-стены, которую робот наблюдал, проверяется состояние клетки карты, содержащей её
-центр. В 200 эпизодах навигации (158 тыс. таких клеток) без поправки
-(`surface_clearance = 0`) свободными оказываются 3.4 % клеток стен, с поправкой —
-1.6 % (без памяти попаданий — 6.5 % и 2.8 %). Оставшаяся доля — в основном не
-стирание стен, а сдвиг карты на величину ошибки позы (2 см при клетке 5 см):
-центр клетки стены лежит всего в 2.5 см за её поверхностью. На исход навигации
-поправка влияет слабо: без неё цели достигнуты в 198 эпизодах из 200 вместо 200,
-а маршрут перестраивается на 9 % чаще.
+The effect is measured as follows: after an episode, for each true wall surface cell that the
+robot observed, the state of the map cell containing its center is checked. Over 200 navigation
+episodes (158 thousand such cells), 3.4% of wall cells turn out to be free without the
+correction (`surface_clearance = 0`) and 1.6% with it (without hit memory, 6.5% and 2.8%). The
+remaining share is mostly not erased walls but a shift of the map by the pose error (2 cm with a
+5 cm cell): the center of a wall cell lies only 2.5 cm behind its surface. The correction has
+little effect on the navigation outcome: without it, the goal is reached in 198 episodes out of
+200 instead of 200, and the route is rebuilt 9% more often.
 
-### 7.4. Сопоставление скана с картой
+### 7.4. Matching the scan to the map
 
-Одометрия дрейфует, и карта, построенная только по ней, искажается. Поэтому поза
-уточняется сопоставлением текущего скана с уже построенной картой
-(scan-to-map matching). Пусть $M(\mathbf q) \in [-1, 1]$ — значение карты в
-точке, полученное билинейной интерполяцией по центрам клеток
-($+1$ — уверенно занято, $-1$ — уверенно свободно, $0$ — не разведано), а
-$\mathbf p_i$ — точки скана в СК робота. Максимизируется
+Odometry drifts, and a map built from it alone becomes distorted. The pose is therefore refined
+by matching the current scan to the map built so far (scan-to-map matching). Let
+$M(\mathbf q) \in [-1, 1]$ be the map value at a point, obtained by bilinear interpolation over
+the cell centers ($+1$ is confidently occupied, $-1$ is confidently free, $0$ is unexplored),
+and let $\mathbf p_i$ be the scan points in the robot frame. The following is maximized:
 
 $$
 J(\boldsymbol\xi) = \frac1n\sum_{i=1}^{n} M\bigl(\mathbf T(\boldsymbol\xi)\,\mathbf p_i\bigr)
@@ -892,152 +875,144 @@ J(\boldsymbol\xi) = \frac1n\sum_{i=1}^{n} M\bigl(\mathbf T(\boldsymbol\xi)\,\mat
 \qquad \boldsymbol\xi = (\mathbf t, \theta),
 $$
 
-где $\boldsymbol\xi_0$ — прогноз по одометрии. Первое слагаемое велико, когда точки
-скана ложатся на занятые клетки, и отрицательно, если они попадают в заведомо
-свободное место. Второе и третье — априорное распределение вокруг прогноза
-($k_t = 30$ м⁻², $k_r = 60$ рад⁻²): оно удерживает решение там, где геометрия его
-не определяет, — например, вдоль длинного коридора, где сдвиг скана вдоль стен не
-меняет первое слагаемое.
+where $\boldsymbol\xi_0$ is the odometry prediction. The first term is large when the scan points
+fall on occupied cells and negative when they fall into space known to be free. The second and
+third are a prior around the prediction
+($k_t = 30$ m⁻², $k_r = 60$ rad⁻²): it holds the solution in place where the geometry does not
+determine it, for example along a long corridor, where shifting the scan along the walls does
+not change the first term.
 
-Поиск — покоординатный подъём с дроблением шага (как в GMapping [10]): из текущей
-позы пробуются шесть соседних ($\pm$шаг по $x$, по $y$ и по углу), выбирается
-лучшая; когда улучшения нет, шаг делится пополам. Начальные шаги 2 см и 0.01 рад,
-четыре уровня — конечное разрешение 2.5 мм и 0.07°. Используется 120 лучей скана;
-время сопоставления около 0.1 мс.
+The search is a coordinate ascent with step halving (as in GMapping [10]): from the current pose,
+six neighbors are tried ($\pm$ a step in $x$, in $y$ and in angle), and the best one is chosen;
+when there is no improvement, the step is halved. The initial steps are 2 cm and 0.01 rad, with
+four levels, giving a final resolution of 2.5 mm and 0.07°. 120 rays of the scan are used; the
+matching time is about 0.1 ms.
 
-Результат принимается, если средняя «занятость» под точками скана не меньше 0.25;
-иначе (мало общего с картой) поза берётся из прогноза. Первые пять сканов только
-строят карту.
+The result is accepted if the average "occupancy" under the scan points is at least 0.25;
+otherwise (too little in common with the map), the pose is taken from the prediction. The first
+five scans only build the map.
 
-### 7.5. Цикл SLAM
+### 7.5. The SLAM loop
 
-На каждый скан `GridSlam` выполняет:
+For each scan, `GridSlam` performs:
 
-1. **Прогноз.** Приращение одометрии между сканами, выраженное в прошлой СК
-   робота, применяется к прошлой оценке:
+1. **Prediction.** The odometry increment between scans, expressed in the previous robot frame,
+   is applied to the previous estimate:
    $\boldsymbol\xi_0 = \boldsymbol\xi_{t-1} \oplus \bigl(\ominus\,\mathbf o_{t-1} \oplus \mathbf o_t\bigr)$.
-   Используется только приращение, поэтому накопленный дрейф одометрии не важен.
-2. **Коррекция** — сопоставление скана с картой (раздел 7.4).
-3. **Картографирование** — встраивание скана в карту из уточнённой позы
-   (разделы 7.1–7.3). Лучи, попавшие в подвижные объекты, занятыми клетки не
-   помечают (раздел 8.4).
+   Only the increment is used, so the accumulated odometry drift does not matter.
+2. **Correction**: matching the scan to the map (section 7.4).
+3. **Mapping**: integrating the scan into the map from the refined pose
+   (sections 7.1–7.3). Rays that hit moving objects do not mark cells as occupied
+   (section 8.4).
 
-Это «фронтенд» SLAM: замыкания циклов нет. Ошибка накапливается только при
-освоении новых областей; в уже снятой местности поза привязана к карте.
+This is a SLAM front end: there is no loop closure. The error accumulates only while exploring
+new areas; in territory that has already been mapped, the pose is anchored to the map.
 
-**Результат.** В 200 эпизодах навигации по неизвестным лабиринтам средняя ошибка
-положения в конце эпизода — 2.2 см у SLAM против 18.8 см у чистой одометрии. Без
-сопоставления сканов (карта по одной одометрии) ошибка составляет 18.9 см, а доля
-достигнутых целей падает с 200/200 до 156/200: искажённая карта перекрывает
-проходы (в ней 19 % клеток стен помечены свободными, а стены, «переехавшие»
-вместе с дрейфом, принимаются трекером за подвижные объекты на 27 % тактов).
+**Result.** Over 200 navigation episodes in unknown mazes, the mean position error at the end of
+an episode is 2.2 cm for SLAM versus 18.8 cm for raw odometry. Without scan matching (a map from
+odometry alone), the error is 18.9 cm, and the share of goals reached drops from 200/200 to
+156/200: the distorted map blocks passages (19% of wall cells in it are marked as free, and
+walls that have "moved" along with the drift are taken for moving objects by the tracker in 27%
+of cycles).
 
 ---
 
-## 8. Планирование движения
+## 8. Motion planning
 
-Реализация: `core/src/nav/planner.cpp`, `tracker.cpp`, `dwa.cpp`, `navigator.cpp`.
+Implementation: `core/src/nav/planner.cpp`, `tracker.cpp`, `dwa.cpp`, `navigator.cpp`.
 
-### 8.1. Карта стоимости
+### 8.1. Cost map
 
-По карте занятости строится расстояние от каждой клетки до ближайшей занятой —
-точное евклидово преобразование расстояний Фельценсвальба — Хуттенлохера [11].
-Оно раскладывается на одномерные задачи $D(q) = \min_p\bigl((q-p)^2 + f(p)\bigr)$,
-каждая из которых решается построением нижней огибающей парабол за линейное
-время: сначала по столбцам, затем по строкам. Совпадение с перебором проверяет
-тест `distance_transform_is_exact`.
+The distance from each cell to the nearest occupied one is computed from the occupancy map with
+the exact Euclidean distance transform of Felzenszwalb and Huttenlocher [11]. It decomposes into
+one-dimensional problems $D(q) = \min_p\bigl((q-p)^2 + f(p)\bigr)$, each solved in linear time by
+constructing the lower envelope of parabolas: first along columns, then along rows. The test
+`distance_transform_is_exact` checks agreement with brute force.
 
-Пусть $c$ — расстояние от клетки до границы ближайшей занятой клетки. Множитель
-стоимости движения:
+Let $c$ be the distance from a cell to the boundary of the nearest occupied cell. The motion cost
+multiplier is:
 
 $$
 w(c) =
 \begin{cases}
-\infty\ (\text{клетка запрещена}) & c < r_{\text{let}} = R + 0.06\ \text{м},\\[1mm]
-1 + w_s\Bigl(\dfrac{r_s - c}{r_s - r_{\text{let}}}\Bigr)^{2} & r_{\text{let}} \le c < r_s = 0.5\ \text{м},\\[2mm]
+\infty\ (\text{cell is forbidden}) & c < r_{\text{let}} = R + 0.06\ \text{m},\\[1mm]
+1 + w_s\Bigl(\dfrac{r_s - c}{r_s - r_{\text{let}}}\Bigr)^{2} & r_{\text{let}} \le c < r_s = 0.5\ \text{m},\\[2mm]
 1 & c \ge r_s,
 \end{cases}
 \qquad w_s = 4 .
 $$
 
-Запретная зона гарантирует, что корпус не заденет стену; «мягкая» зона
-удерживает маршрут в середине проходов. Неразведанные клетки проходимы с
-добавкой 0.5 к множителю (оптимистичное планирование): робот едет к цели через
-неизвестное и перепланирует, когда лидар открывает новые стены. Карта стоимости
-строится только по окну, охватывающему разведанную область, старт и цель.
+The forbidden zone guarantees that the body does not touch a wall; the "soft" zone keeps the route
+in the middle of passages. Unexplored cells are traversable with 0.5 added to the multiplier
+(optimistic planning): the robot goes to the goal through the unknown and replans when the lidar
+reveals new walls. The cost map is built only over a window that covers the explored area, the
+start and the goal.
 
 ### 8.2. A*
 
-Поиск по 8-связной сетке минимизирует $f(n) = g(n) + h(n)$, где $g$ — стоимость
-пути от старта, $h$ — оценка остатка. Стоимость перехода между соседними клетками
-равна его длине, умноженной на среднее множителей $w$ этих клеток. Эвристика —
-октильное расстояние
+A search over the 8-connected grid minimizes $f(n) = g(n) + h(n)$, where $g$ is the cost of the
+path from the start and $h$ is the estimate of the remainder. The cost of a transition between
+neighboring cells equals its length times the mean of the multipliers $w$ of those cells. The
+heuristic is the octile distance
 
 $$
 h(n) = \bigl(\max(\Delta x, \Delta y) + (\sqrt2 - 1)\min(\Delta x, \Delta y)\bigr)\,\delta ,
 $$
 
-где $\delta$ — размер клетки. Она допустима и монотонна (множитель стоимости не
-меньше единицы), поэтому A* находит оптимальный по стоимости путь и не раскрывает
-клетки повторно. Диагональный переход запрещён, если запрещена хотя бы одна из
-двух клеток, которые он «срезает».
+where $\delta$ is the cell size. It is admissible and consistent (the cost multiplier is at least
+one), so A* finds a cost-optimal path and does not re-expand cells. A diagonal transition is
+forbidden if at least one of the two cells it "cuts" is forbidden.
 
 ### 8.3. Theta*
 
-Путь A* привязан к восьми направлениям и получается «лесенкой». Theta* [12]
-строит путь под любым углом: родителем клетки может быть любая клетка в прямой
-видимости. При релаксации соседа $s'$ вершины $s$ с родителем $p$:
+An A* path is tied to eight directions and comes out as a "staircase". Theta* [12] builds a path at
+any angle: the parent of a cell can be any cell in its line of sight. When relaxing a neighbor $s'$
+of a vertex $s$ with parent $p$:
 
 $$
-g(s') \leftarrow \min\bigl(g(s'),\ g(p) + c(p, s')\bigr)\ \text{если } s' \text{ виден из } p;
-\qquad \text{иначе}\quad g(s') \leftarrow \min\bigl(g(s'),\ g(s) + c(s, s')\bigr).
+g(s') \leftarrow \min\bigl(g(s'),\ g(p) + c(p, s')\bigr)\ \text{if } s' \text{ is visible from } p;
+\qquad \text{otherwise}\quad g(s') \leftarrow \min\bigl(g(s'),\ g(s) + c(s, s')\bigr).
 $$
 
-Видимость проверяется линией Брезенхема по запретным клеткам; одновременно вдоль
-линии накапливается средний множитель стоимости, так что прямой переход учитывает
-близость стен так же, как сеточные шаги:
-$c(p, s') = \lVert p - s'\rVert\cdot\overline{w}$. Эвристика — расстояние по
-прямой.
+Visibility is checked with a Bresenham line over the forbidden cells; at the same time, the mean
+cost multiplier is accumulated along the line, so a direct transition accounts for the proximity of
+walls in the same way as grid steps:
+$c(p, s') = \lVert p - s'\rVert\cdot\overline{w}$. The heuristic is the straight-line distance.
 
-Сравнение (тест `planners_find_short_safe_paths`): путь Theta* не длиннее
-сеточного пути A* и состоит из меньшего числа отрезков; оба нигде не подходят к
-стенам ближе радиуса робота. В задаче навигации (раздел 10) оба варианта —
-Theta* и A* с последующим спрямлением — приводят робота к цели во всех 200
-эпизодах, а различие в SPL (0.938 и 0.948) лежит в пределах статистического
-разброса: стандартная ошибка SPL на 200 эпизодах около 0.01. Различается время
-поиска: 3.2 мс против 0.7 мс на одних и тех же картах стоимости (3900 и 3100
-раскрытых вершин; у Theta* на каждую вершину приходится ещё и проверка
-видимости). При перепланировании раз в полторы секунды это 0.1 мс на такт
-управления, поэтому по умолчанию оставлен Theta*: он строит путь с учётом
-стоимости за один проход, тогда как спрямление после A* стоимость не учитывает.
+Comparison (test `planners_find_short_safe_paths`): the Theta* path is no longer than the A* grid
+path and consists of fewer segments; neither ever comes closer to a wall than the robot's radius. In
+the navigation task (section 10), both variants, Theta* and A* with subsequent smoothing, bring the
+robot to the goal in all 200 episodes, and the difference in SPL (0.938 and 0.948) is within
+statistical variation: the standard error of SPL over 200 episodes is about 0.01. The search time
+does differ: 3.2 ms versus 0.7 ms on the same cost maps (3900 and 3100 expanded vertices; for Theta*,
+each vertex also requires a visibility check). When replanning once every one and a half seconds,
+this is 0.1 ms per control cycle, so Theta* remains the default: it builds a cost-aware path in one
+pass, whereas smoothing after A* does not take the cost into account.
 
-### 8.4. Сопровождение подвижных объектов
+### 8.4. Tracking moving objects
 
-Чтобы разойтись с движущимся препятствием, нужна его скорость. Трекер
-(`ObstacleTracker`) получает её из сканов в три шага.
+To pass a moving obstacle, its velocity is needed. The tracker (`ObstacleTracker`) obtains it from
+scans in three steps.
 
-**Обнаружение сравнением с картой.** Карта запоминает для каждой клетки, сколько
-раз та наблюдалась свободной. Клетка, подтверждённая не менее трёх раз, — «пол».
-Отражение лидара считается принадлежащим подвижному объекту, если оно пришло с
-пола: полом являются и клетка отражения, и все восемь её соседей.
+**Detection by comparison with the map.** For each cell, the map remembers how many times it was
+observed as free. A cell confirmed at least three times is "floor". A lidar reflection is considered
+to belong to a moving object if it came from the floor: both the reflection cell and all eight of its
+neighbors are floor.
 
-Обе детали существенны. Проверка соседей исключает стены: рядом со стеной всегда
-есть клетки, свободными не бывавшие, поэтому шум дальности и погрешность позы,
-сдвигающие отражение от стены на соседнюю клетку, ложных срабатываний не дают.
-Использование памяти, а не текущего состояния клетки, нужно для объектов,
-движущихся на сенсор: такой объект успевает пометить клетки перед собой
-занятыми, но полом они от этого быть не перестают. Первая версия, опиравшаяся на
-текущее состояние, сопровождала надвигающееся препятствие лишь в 5 % случаев; с
-памятью — в 100 %.
+Both details matter. Checking the neighbors excludes walls: next to a wall there are always cells that
+have never been free, so the range noise and pose error that shift a wall reflection into a
+neighboring cell do not cause false detections. Using memory instead of the current cell state is
+needed for objects moving toward the sensor: such an object manages to mark the cells in front of it
+as occupied, but they do not stop being floor because of that. The first version, which relied on the
+current state, tracked an approaching obstacle only 5% of the time; with memory, it is 100%.
 
-**Сегментация.** Соседние лучи-кандидаты с разностью дальностей не более 0.25 м
-объединяются в сегмент. Сегмент описывается кругом: радиус — половина хорды
-между крайними точками, центр — на луче через середину сегмента на расстоянии
+**Segmentation.** Neighboring candidate rays with a range difference of at most 0.25 m are merged into
+a segment. A segment is described by a circle: its radius is half the chord between the outermost
+points, and its center is on the ray through the middle of the segment at a distance of
 $\rho_{\min} + R_{\text{obj}}$.
 
-**Сопровождение.** Измерения привязываются к трекам по ближайшему прогнозу в
-пределах 0.5 м. Состояние трека обновляет альфа-бета фильтр — стационарный фильтр
-Калмана для модели постоянной скорости:
+**Tracking.** Measurements are associated with tracks by the nearest prediction within 0.5 m. The track
+state is updated by an alpha-beta filter, a steady-state Kalman filter for the constant-velocity model:
 
 $$
 \hat{\mathbf p}^{-} = \hat{\mathbf p} + \hat{\mathbf u}\,T,\qquad
@@ -1046,97 +1021,91 @@ $$
 \hat{\mathbf u} \leftarrow \hat{\mathbf u} + \frac{\beta}{T}\,\boldsymbol\nu .
 $$
 
-Коэффициенты связаны условием критического демпфирования
-$\beta = \alpha^2/(2-\alpha)$; значения $\alpha = 0.35$, $\beta = 0.075$ выбраны
-по замерам как компромисс между шумом оценки (центр круга определяется с
-точностью до шага лучей) и запаздыванием после отскока препятствия.
+The coefficients are linked by the critical damping condition
+$\beta = \alpha^2/(2-\alpha)$; the values $\alpha = 0.35$ and $\beta = 0.075$ were chosen from
+measurements as a compromise between estimation noise (the center of the circle is determined only up
+to the ray spacing) and the lag after an obstacle bounces.
 
-**Подвижный или просто новый.** Отражение с пола означает «здесь что-то
-появилось», но ещё не «это движется». В статичном мире такие отражения тоже
-встречаются. Их источник — торцы стен: стена толщиной 0.2 м, обрывающаяся в
-проходе, имеет торец шириной всего в четыре клетки, и лучи, проходящие вплотную
-мимо него к дальним стенам, при сантиметровой ошибке позы задевают его клетки.
-Если карта успела «стереть» торец, при взгляде в упор он выглядит предметом,
-появившимся на полу. Состояния трека:
+**Moving or merely new.** A reflection from the floor means "something has appeared here", but not yet
+"it is moving". Such reflections also occur in a static world. Their source is the ends of walls: a
+0.2 m thick wall that ends in a passage has an end only four cells wide, and with a centimeter-scale
+pose error, rays passing right next to it toward distant walls touch its cells. If the map has had time
+to "erase" the end of the wall, then seen head-on it looks like an object that has appeared on the
+floor. The track states are:
 
-* лучи трека не помечают клетки карты занятыми (отметка `Dynamic`), пока он не
-  признан неподвижным;
-* **подвижным** трек считается со второго наблюдения — такие треки передаются в
-  DWA с прогнозом движения;
-* трек, 2.5 с не покидавший окрестность 0.15 м, признаётся **неподвижным**
-  («припаркованным»): его лучи заносятся в карту с отметкой `Settled`, которая
-  заодно стирает память «пола» в клетках отражения, поэтому повторно объект не
-  обнаруживается.
+* the rays of a track do not mark map cells as occupied (the `Dynamic` label) until it is recognized as
+  stationary;
+* a track is considered **moving** from its second observation; such tracks are passed to DWA with a
+  motion prediction;
+* a track that has not left a 0.15 m neighborhood for 2.5 s is recognized as **stationary** ("parked"):
+  its rays are added to the map with the `Settled` label, which also erases the "floor" memory in the
+  reflection cells, so the object is not detected again.
 
-Следствие такой схемы — редкие ложные подвижные объекты: стёртый торец стены до
-«парковки» числится подвижным. В статичных лабиринтах ложный объект присутствует
-на 0.03 % тактов (без памяти попаданий, раздел 7.1, — на 0.19 %).
+A consequence of this scheme is occasional false moving objects: an erased end of a wall counts as
+moving until it is "parked". In static mazes, a false object is present in 0.03% of cycles (without hit
+memory, section 7.1, in 0.19%).
 
-Их можно исключить совсем: параметр `tracker.confirm_travel` требует, чтобы
-оценка положения сначала ушла от места первого обнаружения на заданное
-расстояние. При 0.15 м ложных объектов в статичных лабиринтах нет, а при
-искажённой карте (без сопоставления сканов) их доля падает с 27 % до 13 % тактов.
-Цена — задержка в признании настоящих препятствий на 0.3–0.75 с (путь 0.15 м при
-скоростях 0.5–0.2 м/с). На 800 эпизодах с подвижными препятствиями выигрыша
-правило не дало: без касаний прошли 670 эпизодов против 678 без него, а касаний
-в первые секунды эпизода стало 7 вместо 5 (раздел 10.2). Различие лежит в
-пределах статистического разброса, но и оно не в пользу правила, поэтому по
-умолчанию оно выключено: быстрая реакция на настоящее препятствие важнее
-редкого ложного объекта у торца стены.
+They can be eliminated entirely: the `tracker.confirm_travel` parameter requires the position estimate to
+first move away from the place of first detection by a given distance. At 0.15 m, there are no false
+objects in static mazes, and with a distorted map (without scan matching) their share drops from 27% to
+13% of cycles. The price is a delay of 0.3–0.75 s in recognizing real obstacles (a path of 0.15 m at
+speeds of 0.5–0.2 m/s). Over 800 episodes with moving obstacles, the rule gave no benefit: 670 episodes
+were contact-free versus 678 without it, and there were 7 contacts in the first seconds of an episode
+instead of 5 (section 10.2). The difference is within statistical variation, but even so it does not
+favor the rule, so it is off by default: a fast reaction to a real obstacle matters more than a rare
+false object at the end of a wall.
 
-**Точность.** Для неподвижного робота (пустая арена 7 × 7 м, два препятствия)
-средняя ошибка оценки скорости — 0.06 м/с, положения — 6 см; подвижными
-препятствия числятся 86 % времени — в остальное объект ещё не захвачен, заслонён
-либо находится у самой стены, где его отражения не лежат на «полу». В
-навигационных прогонах, где движется и сам робот, ошибка скорости —
-0.10–0.12 м/с при скоростях препятствий 0.2–0.5 м/с.
+**Accuracy.** For a stationary robot (an empty 7 × 7 m arena, two obstacles), the mean velocity
+estimation error is 0.06 m/s and the mean position error is 6 cm; the obstacles are listed as moving 86%
+of the time. The rest of the time, the object has not been acquired yet, is occluded, or is right next
+to a wall, where its reflections do not lie on the "floor". In navigation runs, where the robot itself is
+also moving, the velocity error is 0.10–0.12 m/s at obstacle speeds of 0.2–0.5 m/s.
 
-### 8.5. Метод динамического окна
+### 8.5. Dynamic window approach
 
-Локальный планировщик — метод динамического окна (DWA) [13], расширенный
-прогнозом движения препятствий. На каждом такте:
+The local planner is the dynamic window approach (DWA) [13], extended with obstacle motion prediction. In
+each cycle:
 
-**1. Динамическое окно.** Скорости, достижимые из текущих $(v, \omega)$ за время
-$T_w = 0.2$ с при ограниченных ускорениях, пересекаются с допустимыми для робота:
+**1. Dynamic window.** The velocities reachable from the current $(v, \omega)$ within
+$T_w = 0.2$ s under limited accelerations are intersected with those admissible for the robot:
 
 $$
 V_d = \bigl\{(v', \omega') : |v' - v| \le a_{\max}T_w,\ |\omega' - \omega| \le \varepsilon_{\max}T_w\bigr\}
 \cap \bigl\{0 \le v' \le v_{\lim},\ |\omega'| \le \omega_{\lim}\bigr\}.
 $$
 
-Окно дискретизуется сеткой $9 \times 21$.
+The window is discretized with a $9 \times 21$ grid.
 
-**2. Моделирование.** Для каждой пары $(v', \omega')$ строится дуга на горизонт
-$T_h = 1.6$ с шагом 0.1 с (формулы раздела 3.1). В каждой точке
-$\mathbf q_k = \mathbf q(t_k)$ вычисляется зазор до препятствий:
+**2. Simulation.** For each pair $(v', \omega')$, an arc is built over the horizon
+$T_h = 1.6$ s with a step of 0.1 s (formulas in section 3.1). At each point
+$\mathbf q_k = \mathbf q(t_k)$, the clearance to obstacles is computed:
 
 $$
 c_k = \min\Bigl(D_{\text{loc}}(\mathbf q_k) - R,\ \ \min_j\ \bigl\lVert \mathbf q_k - (\mathbf o_j + \mathbf u_j t_k)\bigr\rVert - R_j - R - \delta_m\Bigr).
 $$
 
-Первый член — статические препятствия: $D_{\text{loc}}$ — евклидово поле
-расстояний до точек текущего скана на локальной сетке $\pm 2$ м (одно чтение
-таблицы вместо перебора точек скана). Второй — подвижные объекты из трекера,
-сдвинутые на время $t_k$ со своей скоростью $\mathbf u_j$; $\delta_m = 0.1$ м —
-запас на неточность прогноза. Точки скана, лежащие на самом сопровождаемом
-объекте (ближе $R_j + \delta_m$ к его центру), в статическое поле не входят:
-объект уже учтён вторым членом.
+The first term is for static obstacles: $D_{\text{loc}}$ is the Euclidean distance field to the points of
+the current scan on a local $\pm 2$ m grid (one table lookup instead of iterating over the scan points).
+The second is for moving objects from the tracker, shifted by the time $t_k$ with their velocity
+$\mathbf u_j$; $\delta_m = 0.1$ m is a margin for prediction inaccuracy. Scan points that lie on a tracked
+object itself (closer than $R_j + \delta_m$ to its center) are not included in the static field: the
+object is already accounted for by the second term.
 
-**3. Допустимость.** Если на шаге $k_c$ зазор впервые становится меньше порога,
-траектория допустима, только когда робот успевает остановиться раньше:
-$v'^2/(2a_{\max}) \le v'\,t_{k_c - 1}$. Порог равен запасу безопасности 5 см; если
-робот уже оказался ближе, порогом становится текущий зазор — стоять, поворачиваться
-и удаляться можно, приближаться нельзя.
+**3. Admissibility.** If the clearance first falls below the threshold at step $k_c$, the trajectory is
+admissible only if the robot can stop before that:
+$v'^2/(2a_{\max}) \le v'\,t_{k_c - 1}$. The threshold equals the 5 cm safety margin; if the robot is
+already closer than that, the current clearance becomes the threshold: it may stand still, turn and move
+away, but not approach.
 
-Порогов два: зазор до статических препятствий и зазор до подвижных проверяются
-каждый со своим. Это не формальность. С общим порогом робот, которого коснулось
-подвижное препятствие (текущий зазор — ноль), терял запас сразу до всего: любая
-траектория с неотрицательным зазором становилась допустимой, и, отъезжая от
-препятствия, робот мог упереться в стену — такие касания стен наблюдались в
-эксперименте. С раздельными порогами близость к подвижному объекту запас до
-стен не отменяет (тест `dwa_keeps_wall_margin_when_touched_by_moving_obstacle`).
+There are two thresholds: the clearance to static obstacles and the clearance to moving ones are each
+checked against their own. This is not a formality. With a shared threshold, a robot touched by a moving
+obstacle (zero current clearance) lost its margin to everything at once: any trajectory with a
+non-negative clearance became admissible, and while backing away from the obstacle the robot could run
+into a wall; such wall contacts were observed in the experiment. With separate thresholds, proximity to a
+moving object does not cancel the margin to walls (test
+`dwa_keeps_wall_margin_when_touched_by_moving_obstacle`).
 
-**4. Выбор.** Среди допустимых максимизируется
+**4. Selection.** Among the admissible trajectories, the following is maximized:
 
 $$
 G = w_g\,\frac{d_{\max} - d}{d_{\max} - d_{\min}}
@@ -1146,427 +1115,374 @@ G = w_g\,\frac{d_{\max} - d}{d_{\max} - d_{\min}}
   + w_s\,\frac{t_c}{T_h},
 $$
 
-где $d$ — расстояние от конца траектории до локальной цели (нормировано по
-множеству допустимых траекторий, как в исходной работе), $\Delta\psi$ — ошибка
-курса на цель в конце траектории, $c$ — минимальный зазор, $t_c$ — время до
-первого прогнозируемого столкновения ($T_h$, если его нет). Веса:
+where $d$ is the distance from the end of the trajectory to the local goal (normalized over the set of
+admissible trajectories, as in the original paper), $\Delta\psi$ is the heading error to the goal at the
+end of the trajectory, $c$ is the minimum clearance, and $t_c$ is the time to the first predicted
+collision ($T_h$ if there is none). The weights are:
 $w_g = 1$, $w_h = 0.3$, $w_c = 0.25$, $w_v = 0.15$, $w_s = 1.5$.
 
-Последнее слагаемое введено из-за подвижных препятствий. В классическом DWA
-остановка всегда безопасна; от объекта, который сам едет на робота, она не
-спасает, и из «плохих» вариантов нужно выбирать тот, где столкновение наступает
-позже или не наступает вовсе. Когда подвижный объект рядом и приближается, окно
-расширяется задним ходом (до $-0.5$ м/с). В обычном режиме задний ход запрещён:
-эксперимент показал, что иначе при цели за спиной робот пятится к ней всю
-дорогу, вместо того чтобы развернуться.
+The last term was introduced because of moving obstacles. In classical DWA, stopping is always safe; it
+does not help against an object that is itself driving at the robot, and among the "bad" options, the one
+where the collision comes later or not at all must be chosen. When a moving object is close and
+approaching, the window is extended with reverse motion (down to $-0.5$ m/s). In normal operation,
+reversing is forbidden: the experiment showed that otherwise, with the goal behind it, the robot backs all
+the way there instead of turning around.
 
-### 8.6. Навигатор
+### 8.6. Navigator
 
-`Navigator` связывает компоненты в контур управления с периодом $T$:
+`Navigator` connects the components into a control loop with period $T$:
 
-1. SLAM: прогноз и коррекция позы.
-2. Трекер: обнаружение и сопровождение подвижных объектов.
-3. Картографирование (без лучей подвижных объектов).
-4. Глобальный маршрут. Перепланирование событийное: не реже раза в 2 с (вдруг
-   открылся путь короче), а также сразу, как только на ближайших 3 м маршрута в
-   обновлённой карте появилось препятствие (но не чаще раза в 0.25 с). По
-   сравнению с перепланированием по таймеру раз в 0.5 с число вызовов
-   планировщика упало с 43 до 16 на эпизод при том же качестве.
-5. Локальная цель — точка маршрута в 0.7 м впереди проекции робота на маршрут.
-6. Если локальная цель сбоку или сзади (пеленг больше 1 рад) — разворот на
-   месте; иначе DWA.
-7. Восстановление: если за 2.5 с робот не продвинулся на 15 см — отъезд назад на
-   1 с (или разворот, если сзади занято) и перепланирование. Если маршрута на
-   текущей карте нет — ожидание с повторными попытками.
+1. SLAM: pose prediction and correction.
+2. Tracker: detection and tracking of moving objects.
+3. Mapping (without the rays of moving objects).
+4. Global route. Replanning is event-driven: at least once every 2 s (in case a shorter path has opened
+   up), and also as soon as an obstacle appears in the updated map on the nearest 3 m of the route (but no
+   more often than every 0.25 s). Compared with timer-based replanning every 0.5 s, the number of planner
+   calls dropped from 43 to 16 per episode at the same quality.
+5. The local goal is a point on the route 0.7 m ahead of the robot's projection onto the route.
+6. If the local goal is to the side or behind (a bearing of more than 1 rad), turn in place; otherwise,
+   DWA.
+7. Recovery: if the robot has not advanced 15 cm in 2.5 s, it backs up for 1 s (or turns, if the space
+   behind is occupied) and replans. If there is no route on the current map, it waits and retries.
 
-Навигатору нужны только скан лидара и одометрия; истинные поза и карта не
-используются.
+The navigator needs only the lidar scan and odometry; the true pose and map are not used.
 
-Карта имеет фиксированный размер (по умолчанию 20 × 20 м) с центром в точке
-старта. Цель за её пределами недостижима в принципе, поэтому `set_goal` в этом
-случае сообщает об ошибке, а не оставляет навигатор ждать маршрута.
+The map has a fixed size (20 × 20 m by default) centered on the starting point. A goal outside it is
+unreachable in principle, so in that case `set_goal` reports an error instead of leaving the navigator to
+wait for a route.
 
-Необязательная стартовая пауза (`startup_time`, по умолчанию 0) заставляет
-навигатор после включения стоять и только наблюдать. Смысл в том, что в первую
-секунду карты вокруг ещё нет и трекеру не с чем сравнивать скан: препятствие,
-которое с самого старта едет навстречу, неотличимо от стены. Пауза в 1 с
-сокращает число касаний в первые три секунды эпизода с 5 до 2 на 800 эпизодов,
-но на общий результат не влияет (682 эпизода без касаний против 678), поэтому по
-умолчанию она выключена.
+An optional startup pause (`startup_time`, 0 by default) makes the navigator stand still and only observe
+after it is turned on. The reason is that during the first second there is no surrounding map yet, and the
+tracker has nothing to compare the scan with: an obstacle that has been driving toward the robot from the
+very start is indistinguishable from a wall. A 1 s pause reduces the number of contacts in the first three
+seconds of an episode from 5 to 2 per 800 episodes but does not affect the overall result (682
+contact-free episodes versus 678), so it is off by default.
 
 ---
 
-## 9. Обучение с подкреплением
+## 9. Reinforcement learning
 
-Реализация: `rl/model.py`, `rl/train_ppo.py`, `rl/evaluate.py`.
+Implementation: `rl/model.py`, `rl/train_ppo.py`, `rl/evaluate.py`.
 
-### 9.1. Постановка
+### 9.1. Problem statement
 
-Задача — марковский процесс принятия решений; эпизод — проезд от случайного
-старта до случайной цели в случайном лабиринте.
+The task is a Markov decision process; an episode is a drive from a random start to a random goal in a
+random maze.
 
-**Наблюдение.** Скан лидара из 90 лучей (шаг 4°), обрезанный на 4 м и
-нормированный на $[0, 1]$, и семь скалярных признаков: линейная и угловая
-скорость по одометрии (в долях максимума), расстояние до цели, косинус и синус
-пеленга цели, косинус и синус пеленга подсказки маршрута (раздел 5).
+**Observation.** A lidar scan of 90 rays (4° spacing), clipped at 4 m and normalized to $[0, 1]$, and seven
+scalar features: linear and angular velocity from odometry (as a fraction of the maximum), distance to the
+goal, cosine and sine of the goal bearing, and cosine and sine of the path hint bearing (section 5).
 
-Подсказка принципиальна. В лабиринте направление на цель по прямой не говорит,
-куда ехать, и без памяти задача не марковская. Подсказка — выход глобального
-планировщика; политика выступает обучаемым локальным планировщиком, то есть
-заменой DWA, а не всего навигационного стека.
+The hint is essential. In a maze, the straight-line direction to the goal does not say where to go, and
+without memory the task is not Markovian. The hint is the output of the global planner; the policy acts as a
+learned local planner, that is, a replacement for DWA rather than for the whole navigation stack.
 
-**Действие** $\mathbf a \in [-1, 1]^2$ преобразуется в команду скоростей:
-$v = \tfrac12(a_1 + 1)\,v_{\max}$ (только вперёд), $\omega = 0.45\,a_2\,\Omega_{\max}$.
+**Action** $\mathbf a \in [-1, 1]^2$ is converted into a velocity command:
+$v = \tfrac12(a_1 + 1)\,v_{\max}$ (forward only), $\omega = 0.45\,a_2\,\Omega_{\max}$.
 
-**Награда** — по формуле раздела 5, умноженная на 0.2 для масштаба функции
-ценности. Эпизод завершается при достижении цели или столкновении и прерывается
-через 600 шагов (30 с).
+**Reward** follows the formula in section 5, multiplied by 0.2 to scale the value function. An episode
+terminates on reaching the goal or on collision and is truncated after 600 steps (30 s).
 
-### 9.2. Алгоритм
+### 9.2. Algorithm
 
-Используется PPO [14] с обобщённой оценкой преимущества (GAE) [15]. Преимущество
-вычисляется по собранной траектории рекуррентно:
+PPO [14] is used with generalized advantage estimation (GAE) [15]. The advantage is computed recursively
+over the collected trajectory:
 
 $$
 \delta_t = r_t + \gamma V(s_{t+1}) - V(s_t),\qquad
 \hat A_t = \delta_t + \gamma\lambda\,\hat A_{t+1},
 $$
 
-причём на границе эпизода цепочка обрывается. Политика обновляется по отсечённой
-суррогатной цели
+and the chain is cut at the episode boundary. The policy is updated with the clipped surrogate objective
 
 $$
 L^{\text{clip}}(\vartheta) = \mathbb E_t\Bigl[\min\bigl(\rho_t\hat A_t,\ \operatorname{clip}(\rho_t,\,1-\epsilon,\,1+\epsilon)\,\hat A_t\bigr)\Bigr],
 \qquad \rho_t = \frac{\pi_\vartheta(a_t \mid s_t)}{\pi_{\vartheta_{\text{old}}}(a_t \mid s_t)},
 $$
 
-а полная функция потерь равна
+and the full loss function is
 
 $$
 L = -L^{\text{clip}} + c_v\,\tfrac12\,\mathbb E_t\bigl[(V_\vartheta(s_t) - \hat R_t)^2\bigr] - c_e\,\mathbb E_t\bigl[\mathcal H(\pi_\vartheta(\cdot \mid s_t))\bigr],
 \qquad \hat R_t = \hat A_t + V(s_t).
 $$
 
-| Гиперпараметр | Значение |
+| Hyperparameter | Value |
 | --- | --- |
-| Параллельных сред × шагов на обновление | 256 × 64 = 16 384 перехода |
-| Проходов по данным, мини-пакетов | 4, 8 (по 2048) |
-| Оптимизатор, скорость обучения | Adam, $3\cdot10^{-4}$, линейно убывает до нуля |
+| Parallel environments × steps per update | 256 × 64 = 16,384 transitions |
+| Epochs, minibatches | 4, 8 (of 2048) |
+| Optimizer, learning rate | Adam, $3\cdot10^{-4}$, decays linearly to zero |
 | $\gamma$, $\lambda$, $\epsilon$ | 0.99, 0.95, 0.2 |
-| $c_v$, $c_e$, ограничение нормы градиента | 0.5, 0.003, 0.5 |
-| Обучающих лабиринтов | 64 (5 × 5 ячеек, проходы 1.2 м, 15 % пробитых стен) |
+| $c_v$, $c_e$, gradient norm limit | 0.5, 0.003, 0.5 |
+| Training mazes | 64 (5 × 5 cells, 1.2 m corridors, 15% of walls knocked out) |
 
-**Сеть.** Скан — кольцевой сигнал (последний луч соседствует с первым), поэтому
-его обрабатывают одномерные свёртки с циклическим дополнением: 1→16 каналов
-(ядро 5, шаг 2), 16→32 (ядро 5, шаг 2), 32→32 (ядро 3, шаг 2), ReLU. Выход
-(384 признака) объединяется с семью скалярами и проходит два полносвязных слоя
-по 128 нейронов (tanh). Из общего представления выходят среднее гауссовой
-политики (2 значения) и оценка ценности; логарифм СКО — обучаемый параметр, не
-зависящий от состояния. Всего 72 869 параметров.
+**Network.** The scan is a circular signal (the last ray is adjacent to the first), so it is processed by
+one-dimensional convolutions with circular padding: 1→16 channels (kernel 5, stride 2), 16→32 (kernel 5,
+stride 2), 32→32 (kernel 3, stride 2), ReLU. The output (384 features) is concatenated with the seven scalars
+and passes through two fully connected layers of 128 neurons (tanh). The mean of the Gaussian policy
+(2 values) and the value estimate are produced from the shared representation; the log standard deviation is
+a learned parameter independent of the state. There are 72,869 parameters in total.
 
-**Поток данных.** Среды шагают в потоках ядра; наблюдения попадают в PyTorch без
-копирования (раздел 6.1). Скорость обучения — около 7.4 тыс. шагов среды в
-секунду на четырёх ядрах, из них большую часть времени занимает обновление сети
-на CPU.
+**Data flow.** Environments step on the core's threads; observations reach PyTorch without copying
+(section 6.1). The training speed is about 7.4 thousand environment steps per second on four cores, with most
+of the time taken by updating the network on the CPU.
 
-**Отбор модели.** Наборы лабиринтов не пересекаются: 64 обучающих (seed
-генератора 0…63), 32 проверочных (от 1 000 000) и 64 тестовых (от 3 000 000).
-Каждые 20 обновлений детерминированная политика проходит 300 эпизодов на
-проверочных лабиринтах; в файл записываются веса с лучшей долей успеха. Итоговые
-метрики считаются на тестовом наборе, который в отборе не участвовал.
+**Model selection.** The maze sets do not overlap: 64 for training (generator seeds 0…63), 32 for validation
+(from 1,000,000) and 64 for testing (from 3,000,000). Every 20 updates, the deterministic policy runs 300
+episodes on the validation mazes; the weights with the best success rate are written to the file. The final
+metrics are computed on the test set, which was not involved in the selection.
 
-### 9.3. Результаты
+### 9.3. Results
 
-Обучение на 4 млн шагов заняло 9 минут. Доля успешных эпизодов на обучающих
-лабиринтах: 70 % после 0.57 млн шагов, 99.9 % после 1.23 млн.
+Training for 4 million steps took 9 minutes. The share of successful episodes on the training mazes was 70%
+after 0.57 million steps and 99.9% after 1.23 million.
 
-Проверка — на 64 лабиринтах, которых не было в обучении (другие seed
-генератора), 1000 эпизодов, детерминированная политика (среднее распределения):
+Evaluation uses 64 mazes that were not in training (different generator seeds), 1000 episodes, and a
+deterministic policy (the mean of the distribution):
 
-| Модель | Условия | Цель | Столкновение | Не успел | SPL |
+| Model | Conditions | Goal | Collision | Timeout | SPL |
 | --- | --- | --- | --- | --- | --- |
-| `ppo_rover.pt` | статичные лабиринты | 99.9 % | 0.0 % | 0.1 % | 0.998 |
-| `ppo_rover.pt` | + 2 подвижных препятствия (в обучении не было) | 71.6 % | 28.3 % | 0.1 % | 0.715 |
-| `ppo_rover_dynamic.pt` | + 2 подвижных препятствия (обучена с ними) | 78.9 % | 19.6 % | 1.5 % | 0.775 |
-| `ppo_rover_dynamic.pt` | статичные лабиринты | 97.7 % | 0.0 % | 2.3 % | 0.961 |
+| `ppo_rover.pt` | static mazes | 99.9% | 0.0% | 0.1% | 0.998 |
+| `ppo_rover.pt` | + 2 moving obstacles (not present in training) | 71.6% | 28.3% | 0.1% | 0.715 |
+| `ppo_rover_dynamic.pt` | + 2 moving obstacles (trained with them) | 78.9% | 19.6% | 1.5% | 0.775 |
+| `ppo_rover_dynamic.pt` | static mazes | 97.7% | 0.0% | 2.3% | 0.961 |
 
-Каждая из 64 сред отыгрывает одинаковое число эпизодов. Считать «первые
-$N$ завершившихся» нельзя: эпизоды со столкновением короче успешных и попали бы
-в выборку чаще, занижая долю успеха. Стандартная ошибка доли при 1000 эпизодах
-не превышает 1.6 п. п.
+Each of the 64 environments plays the same number of episodes. Counting "the first $N$ to finish" would be
+wrong: episodes with a collision are shorter than successful ones and would enter the sample more often,
+understating the success rate. The standard error of a proportion over 1000 episodes does not exceed 1.6
+percentage points.
 
-Политика обобщается на новые лабиринты без потери качества: задача из
-постановки — проезд случайных лабиринтов без столкновений — решена (одна
-неудача на 1000 эпизодов, и та по лимиту времени).
+The policy generalizes to new mazes without loss of quality: the original task, driving through random mazes
+without collisions, is solved (one failure in 1000 episodes, and that one by the time limit).
 
-Подвижные препятствия — задача другого класса. Без дообучения политика
-сталкивается с ними в 28 % эпизодов: в обучающих данных не было ничего, что
-двигалось бы само. Обучение с препятствиями (`--obstacles 2`, те же 4 млн шагов)
-снижает эту долю до 20 %, но не устраняет её. Наблюдения согласуются с двумя
-причинами.
+Moving obstacles are a different class of problem. Without further training, the policy collides with them in
+28% of episodes: nothing in the training data moved on its own. Training with obstacles (`--obstacles 2`, the
+same 4 million steps) reduces this share to 20% but does not eliminate it. The observations are consistent with
+two causes.
 
-1. **У политики нет памяти.** Она получает один скан, а по одному скану нельзя
-   оценить скорость объекта — приближающийся диск неотличим от удаляющегося.
-   Выученная стратегия сводится к осторожности: ехать медленнее и держаться
-   дальше от всего, что похоже на диск. Отсюда и плата в статических лабиринтах
-   (2.3 % эпизодов не укладываются в лимит шагов, средняя длина эпизода 199 шагов
-   против 160). На проверочных лабиринтах доля успеха достигает 75–80 % уже к
-   0.7 млн шагов и за оставшиеся 3.3 млн не растёт (сохранённые веса — как раз с
-   отметки 0.66 млн) — признак того, что упор в наблюдение, а не в оптимизацию.
-2. **Препятствия не уступают дорогу.** В проходе 1.2 м роботу и диску (оба
-   диаметром 0.4 м) остаётся на двоих 0.2 м зазора, и часть столкновений — наезд
-   препятствия на робота, которому некуда деться. От них не свободен и
-   классический стек с явной оценкой скоростей (раздел 10.2): в таких же
-   лабиринтах с двумя препятствиями без касаний проходят 168 эпизодов из 200.
+1. **The policy has no memory.** It receives a single scan, and an object's velocity cannot be estimated from
+   one scan: an approaching disk is indistinguishable from a receding one. The learned strategy comes down to
+   caution: drive slower and stay farther from anything that looks like a disk. Hence the price in static mazes
+   (2.3% of episodes do not fit within the step limit, and the mean episode length is 199 steps versus 160). On
+   the validation mazes, the success rate reaches 75–80% by 0.7 million steps and does not grow over the
+   remaining 3.3 million (the saved weights are in fact from the 0.66 million mark), a sign that the limit is
+   the observation, not the optimization.
+2. **Obstacles do not give way.** In a 1.2 m corridor, the robot and a disk (both 0.4 m in diameter) have 0.2 m
+   of clearance to share, and some of the collisions are an obstacle running into a robot that has nowhere to
+   go. The classical stack with explicit velocity estimation is not free of them either (section 10.2): in the
+   same mazes with two obstacles, 168 episodes out of 200 are contact-free.
 
-Первая причина устранима, и это естественное развитие работы: дать политике
-информацию о движении — несколько сканов, разнесённых во времени (за один такт
-0.05 с препятствие смещается не более чем на 2.5 см, что сравнимо с шумом
-лидара, поэтому соседних сканов недостаточно), вместе с перемещением робота
-между ними по одометрии, либо рекуррентный слой. Ядро симулятора для этого
-менять не нужно: достаточно хранить историю наблюдений в скрипте обучения.
-Вторая причина — свойство самой постановки и ограничивает любой метод.
+The first cause can be removed, and this is a natural continuation of the work: give the policy information about
+motion, either as several scans spaced out in time (in one 0.05 s cycle an obstacle moves by at most 2.5 cm, which
+is comparable to the lidar noise, so consecutive scans are not enough) together with the robot's displacement
+between them from odometry, or with a recurrent layer. The simulator core does not need to change for this: it is
+enough to keep an observation history in the training script. The second cause is a property of the problem
+statement itself and limits any method.
 
 ---
 
-## 10. Экспериментальная оценка
+## 10. Experimental evaluation
 
-Все измерения выполнены на 4 ядрах x86-64 (GCC 13, `-O3`) программами из
-репозитория:
+All measurements were made on 4 x86-64 cores (GCC 13, `-O3`) with programs from the repository:
 
-| Раздел | Команда |
+| Section | Command |
 | --- | --- |
-| 10.1. Производительность ядра | `build/roversim_bench` |
-| 10.2. Навигационный стек | `build/roversim_nav_bench --episodes 200` (около 10 минут) |
-| 10.3. Проверка корректности | `build/roversim_tests`, `pytest tests/test_python.py` |
-| 9.3. Обучение с подкреплением | `rl/train_ppo.py`, `rl/evaluate.py` |
+| 10.1. Core performance | `build/roversim_bench` |
+| 10.2. Navigation stack | `build/roversim_nav_bench --episodes 200` (about 10 minutes) |
+| 10.3. Correctness checks | `build/roversim_tests`, `pytest tests/test_python.py` |
+| 9.3. Reinforcement learning | `rl/train_ppo.py`, `rl/evaluate.py` |
 
-Симуляция детерминирована, поэтому все показатели качества (доли успеха, SPL,
-ошибки, число касаний) при повторном запуске совпадают с приведёнными до
-последнего знака; от машины зависят только времена (разброс между запусками —
-около 10 %).
+The simulation is deterministic, so on a rerun all quality metrics (success rates, SPL, errors, number of contacts)
+match those given here to the last digit; only the timings depend on the machine (the variation between runs is about
+10%).
 
-О точности долей. Эпизоды независимы, поэтому доля $p$, измеренная на $n$
-эпизодах, имеет стандартную ошибку $\sqrt{p(1-p)/n}$: для 170 эпизодов из 200 это
-2.5 п. п., для суммы по четырём сценам (800 эпизодов) — 1.3 п. п. Различия меньше
-двух стандартных ошибок ниже называются незначимыми и выводов из них не
-делается. Прогон на 50 эпизодах (значение `--episodes` по умолчанию) даёт те же
-эпизоды с номерами 1–50; для сравнения вариантов его недостаточно.
+On the accuracy of proportions: episodes are independent, so a proportion $p$ measured over $n$ episodes has a
+standard error of $\sqrt{p(1-p)/n}$. For 170 episodes out of 200 this is 2.5 percentage points; for the total over
+four scenes (800 episodes), 1.3 percentage points. Differences of less than two standard errors are called
+insignificant below, and no conclusions are drawn from them. A run of 50 episodes (the default value of `--episodes`)
+gives the same episodes numbered 1–50; it is not enough for comparing variants.
 
-### 10.1. Производительность ядра
+### 10.1. Core performance
 
-| Конфигурация | Шагов в секунду | Время шага | Ускорение к реальному времени |
+| Configuration | Steps per second | Step time | Speedup over real time |
 | --- | --- | --- | --- |
-| 1 среда, 90 лучей | 46 800 | 21 мкс | ×2340 |
-| 1 среда, 360 лучей | 19 600 | 51 мкс | ×980 |
-| 1 среда, 1080 лучей | 8 200 | 122 мкс | ×410 |
-| 256 сред, 360 лучей, 1 поток | 18 000 | | |
-| 256 сред, 360 лучей, 2 потока | 30 900 | | |
-| 256 сред, 360 лучей, 4 потока | 56 900 | | ×2840 |
+| 1 environment, 90 rays | 46,800 | 21 µs | ×2340 |
+| 1 environment, 360 rays | 19,600 | 51 µs | ×980 |
+| 1 environment, 1080 rays | 8,200 | 122 µs | ×410 |
+| 256 environments, 360 rays, 1 thread | 18,000 | | |
+| 256 environments, 360 rays, 2 threads | 30,900 | | |
+| 256 environments, 360 rays, 4 threads | 56,900 | | ×2840 |
 
-Шаг включает 10 шагов физики, скан лидара с шумом, IMU, одометрию и расчёт
-награды. Структура затрат на шаг с 360 лучами: трассировка лучей ≈ 28 мкс,
-генерация шума ≈ 7 мкс, физика ≈ 3 мкс (в контакте со стеной — до 13 мкс).
-`reset()` стоит 0.3 мс (поле расстояний до цели).
+A step includes 10 physics steps, a lidar scan with noise, the IMU, odometry and the reward computation. The cost
+breakdown of a step with 360 rays: ray casting ≈ 28 µs, noise generation ≈ 7 µs, physics ≈ 3 µs (up to 13 µs in
+contact with a wall). `reset()` costs 0.3 ms (the distance field to the goal).
 
-### 10.2. Навигационный стек
+### 10.2. Navigation stack
 
-Карта заранее не известна, сенсоры с шумом по умолчанию, 200 эпизодов на строку
-(у каждого свой мир), лимит 4000 шагов (200 с). Касание эпизод не обрывает.
-«Без касаний» — цель достигнута и за весь эпизод робот ничего не задел; ошибка
-позы — расстояние между оценкой положения и истинным положением в конце
-эпизода, в среднем по эпизодам.
+The map is not known in advance, the sensors have default noise, there are 200 episodes per row (each with its own
+world), and the limit is 4000 steps (200 s). A contact does not end the episode. "Contact-free" means that the goal was
+reached and the robot touched nothing during the whole episode; the pose error is the distance between the estimated and
+true positions at the end of an episode, averaged over episodes.
 
-**Статичные лабиринты** 5 × 5 ячеек (7.2 × 7.2 м), проходы 1.2 м:
+**Static mazes** of 5 × 5 cells (7.2 × 7.2 m), 1.2 m corridors:
 
-| Конфигурация | Цель достигнута | Без касаний | SPL | Ошибка позы | Перепланирований на эпизод |
+| Configuration | Goal reached | Contact-free | SPL | Pose error | Replans per episode |
 | --- | --- | --- | --- | --- | --- |
-| SLAM + Theta* + DWA (по умолчанию) | 200/200 | 200/200 | 0.938 | 2.2 см | 16.1 |
-| A* со спрямлением вместо Theta* | 200/200 | 200/200 | 0.948 | 2.2 см | 14.8 |
-| без поправки на угол падения (раздел 7.3) | 198/200 | 198/200 | 0.930 | 2.1 см | 17.6 |
-| без сопоставления сканов | 156/200 | 156/200 | 0.742 | 18.9 см | 25.8 |
-| чистая одометрия (для сравнения) | | | | 18.8 см | |
+| SLAM + Theta* + DWA (default) | 200/200 | 200/200 | 0.938 | 2.2 cm | 16.1 |
+| A* with smoothing instead of Theta* | 200/200 | 200/200 | 0.948 | 2.2 cm | 14.8 |
+| without the angle-of-incidence correction (section 7.3) | 198/200 | 198/200 | 0.930 | 2.1 cm | 17.6 |
+| without scan matching | 156/200 | 156/200 | 0.742 | 18.9 cm | 25.8 |
+| raw odometry (for comparison) | | | | 18.8 cm | |
 
-Качество восприятия в тех же прогонах. Для каждой истинной клетки поверхности
-стены, которую робот наблюдал (158 тыс. клеток на строку), проверяется состояние
-клетки карты, содержащей её центр. Мир статичен, поэтому любой объект, который
-трекер считает подвижным, — ложный.
+Perception quality in the same runs. For each true wall surface cell that the robot observed (158 thousand cells per row),
+the state of the map cell containing its center is checked. The world is static, so any object that the tracker considers
+moving is false.
 
-| Конфигурация | Клеток стен на карте занято | свободно (ошибка) | Тактов с ложным подвижным объектом |
+| Configuration | Wall cells occupied on the map | free (error) | Cycles with a false moving object |
 | --- | --- | --- | --- |
-| SLAM + Theta* + DWA (по умолчанию) | 69.6 % | 1.6 % | 0.03 % |
-| A* со спрямлением | 69.3 % | 1.6 % | 0.03 % |
-| без поправки на угол падения | 66.6 % | 3.4 % | 0.16 % |
-| без сопоставления сканов | 60.9 % | 19.1 % | 26.7 % |
+| SLAM + Theta* + DWA (default) | 69.6% | 1.6% | 0.03% |
+| A* with smoothing | 69.3% | 1.6% | 0.03% |
+| without the angle-of-incidence correction | 66.6% | 3.4% | 0.16% |
+| without scan matching | 60.9% | 19.1% | 26.7% |
 
-Остальные клетки стен на карте числятся неразведанными: сетка карты сдвинута
-относительно сетки мира, и отражения от поверхности стены часто ложатся в
-соседнюю клетку карты, а не в ту, что содержит центр клетки стены.
+The remaining wall cells are listed as unexplored on the map: the map grid is shifted relative to the world grid, and
+reflections from a wall surface often fall into the neighboring map cell rather than the one containing the center of the
+wall cell.
 
-**С подвижными препятствиями** (радиус 0.2 м, скорости 0.2–0.5 м/с; они не
-уступают дорогу и не толкают робота):
+**With moving obstacles** (radius 0.2 m, speeds 0.2–0.5 m/s; they do not give way and do not push the robot):
 
-| Мир | Препятствий | Цель достигнута | Без касаний | Касаний всего |
+| World | Obstacles | Goal reached | Contact-free | Total contacts |
 | --- | --- | --- | --- | --- |
-| Арена 9 × 9 м с неподвижными препятствиями | 5 | 200/200 | 193/200 | 8 |
-| Лабиринт, проходы 1.8 м | 4 | 200/200 | 184/200 | 19 |
-| Лабиринт, проходы 1.2 м | 2 | 200/200 | 168/200 | 52 |
-| Лабиринт, проходы 1.2 м | 4 | 198/200 | 133/200 | 137 |
-| Всего | | 798/800 | 678/800 (84.8 %) | 216 |
+| 9 × 9 m arena with stationary obstacles | 5 | 200/200 | 193/200 | 8 |
+| Maze, 1.8 m corridors | 4 | 200/200 | 184/200 | 19 |
+| Maze, 1.2 m corridors | 2 | 200/200 | 168/200 | 52 |
+| Maze, 1.2 m corridors | 4 | 198/200 | 133/200 | 137 |
+| Total | | 798/800 | 678/800 (84.8%) | 216 |
 
-Для каждого из 216 касаний записано, кто сближался и что робот знал о
-препятствии:
+For each of the 216 contacts, it was recorded who was approaching and what the robot knew about the obstacle:
 
-* в 214 случаях скорость робота в сторону препятствия была ниже 0.1 м/с (средний
-  модуль скорости робота в момент касания — 0.02 м/с): робот стоял или отъезжал,
-  а препятствие въезжало в него;
-* во всех 216 случаях препятствие находилось в прямой видимости дольше секунды и
-  сопровождалось трекером как подвижное;
-* 5 касаний произошли в первые три секунды эпизода, когда карта вокруг ещё не
-  построена и трекер не может отличить едущий навстречу объект от стены;
-* касаний стен нет.
+* in 214 cases, the robot's speed toward the obstacle was below 0.1 m/s (the mean robot speed at the moment of contact is
+  0.02 m/s): the robot was standing still or backing away, and the obstacle drove into it;
+* in all 216 cases, the obstacle had been in direct view for more than a second and was being tracked as moving;
+* 5 contacts happened in the first three seconds of an episode, when the surrounding map has not been built yet and the
+  tracker cannot distinguish an oncoming object from a wall;
+* there were no wall contacts.
 
-Таким образом, причина касаний — не восприятие, а геометрия и правила сцены. В
-проходе 1.2 м роботу и диску (оба диаметром 0.4 м) остаётся на двоих 0.2 м
-зазора, и препятствие, которое не уступает дорогу, в тупике или узком месте
-объехать нельзя: на тесный лабиринт с четырьмя препятствиями приходится 137
-касаний из 216, причём распределены они неравномерно — робот, зажатый в тупике,
-получает несколько касаний подряд. С расширением прохода до 1.8 м без касаний
-проходят 92 % эпизодов, на открытой арене — 96.5 %.
+The cause of the contacts is therefore not perception but the geometry and the rules of the scene. In a 1.2 m corridor, the
+robot and a disk (both 0.4 m in diameter) have 0.2 m of clearance to share, and an obstacle that does not give way cannot be
+bypassed in a dead end or a narrow spot: the tight maze with four obstacles accounts for 137 of the 216 contacts, and they are
+unevenly distributed, as a robot trapped in a dead end receives several contacts in a row. When the corridor is widened to
+1.8 m, 92% of episodes are contact-free; in the open arena, 96.5%.
 
-**Сравнение вариантов.** Три механизма проверены включением и выключением на тех
-же 800 эпизодах с подвижными препятствиями и на 600 эпизодах в статичных
-лабиринтах (три конфигурации стека с сопоставлением сканов). Каждая строка
-воспроизводится указанным ключом `roversim_nav_bench`.
+**Comparison of variants.** Three mechanisms were tested by turning them on and off on the same 800 episodes with moving
+obstacles and on 600 episodes in static mazes (three stack configurations with scan matching). Each row is reproduced with the
+given `roversim_nav_bench` option.
 
-| Вариант | Статичные: цель достигнута | Ошибочно свободных клеток стен | Ложный подвижный объект, тактов | С препятствиями: без касаний | из них касаний в первые 3 с |
+| Variant | Static: goal reached | Wall cells wrongly free | False moving object, cycles | With obstacles: contact-free | of these, contacts in the first 3 s |
 | --- | --- | --- | --- | --- | --- |
-| по умолчанию | 598/600 | 1.6 % | 0.03 % | 678/800 | 5 |
-| без памяти попаданий (`--hit-memory 0`) | 593/600 | 2.8 % | 0.19 % | 690/800 | 5 |
-| с правилом смещения (`--confirm-travel 0.15`) | 598/600 | 1.6 % | 0.00 % | 670/800 | 7 |
-| со стартовой паузой (`--startup-time 1`) | | | | 682/800 | 2 |
+| default | 598/600 | 1.6% | 0.03% | 678/800 | 5 |
+| without hit memory (`--hit-memory 0`) | 593/600 | 2.8% | 0.19% | 690/800 | 5 |
+| with the displacement rule (`--confirm-travel 0.15`) | 598/600 | 1.6% | 0.00% | 670/800 | 7 |
+| with a startup pause (`--startup-time 1`) | | | | 682/800 | 2 |
 
-Что из этого следует.
+What follows from this:
 
-* Память попаданий (раздел 7.1) делает то, для чего введена: карта почти вдвое
-  реже теряет стены (и это видно в каждой из трёх конфигураций), а неудач в
-  статичных лабиринтах становится 2 вместо 7 — 0.3 % против 1.2 %, различие в
-  1.7 стандартной ошибки, то есть на границе значимости. В сценах с
-  препятствиями эпизодов без касаний при этом на 12 меньше (1.5 п. п. при
-  стандартной ошибке разности 1.8 п. п.) — различие незначимо, но направление
-  стоит иметь в виду: возможная причина в том, что препятствие, увиденное в ещё
-  не разведанной области, неотличимо от стены и задерживается на карте дольше.
-* Правило смещения (раздел 8.4) убирает ложные подвижные объекты, но уходу от
-  настоящих препятствий не помогает; по умолчанию выключено.
-* Стартовая пауза (раздел 8.6) сокращает касания в первые секунды эпизода, но
-  общий результат не меняет; по умолчанию выключена.
+* Hit memory (section 7.1) does what it was introduced for: the map loses walls almost half as often (and this is visible in each
+  of the three configurations), and there are 2 failures in static mazes instead of 7, or 0.3% versus 1.2%, a difference of 1.7
+  standard errors, that is, on the edge of significance. In scenes with obstacles, there are 12 fewer contact-free episodes (1.5
+  percentage points with a standard error of the difference of 1.8 percentage points). The difference is insignificant, but the
+  direction is worth keeping in mind: a possible reason is that an obstacle seen in an area that has not been explored yet is
+  indistinguishable from a wall and stays on the map longer.
+* The displacement rule (section 8.4) removes false moving objects but does not help avoid real obstacles; it is off by default.
+* The startup pause (section 8.6) reduces contacts in the first seconds of an episode but does not change the overall result; it is
+  off by default.
 
-**Что не помогло в тесных проходах.** В 44 касаниях из 51 (выборка из 60 эпизодов) робот в момент контакта
-стоит: DWA отвергает траектории ухода, потому что перед прогнозируемым касанием
-«не успеть остановиться», и остаётся только поворот на месте. Проверены три
-поправки (в код не вошли; те же 800 эпизодов):
+**What did not help in tight passages.** In 44 contacts out of 51 (a sample of 60 episodes), the robot is standing still at the
+moment of contact: DWA rejects escape trajectories because it "cannot stop in time" before the predicted contact, and only turning in
+place remains. Three fixes were tested (they were not included in the code; the same 800 episodes):
 
-| Поправка | Без касаний | Касаний | Побочный эффект |
+| Fix | Contact-free | Contacts | Side effect |
 | --- | --- | --- | --- |
-| исходный вариант | 678/800 | 216 | |
-| считать допустимой траекторию, которая не хуже остановки (касание не раньше, чем у стоящего робота) | 682/800 | 234 | в 138 касаниях робот сам сближался, средняя скорость робота при касании 0.38 м/с вместо 0.02; 20 касаний стен |
-| при угрозе не ждать маршрута и не выполнять отъезд при застревании, а вызывать DWA | 679/800 | 196 | нет |
-| «режим ухода»: если касание есть и на лучшей траектории, брать отброшенную траекторию с самым поздним касанием | 687/800 | 213 | в 68 касаниях робот сам сближался, средняя скорость робота при касании 0.24 м/с; целей 797/800 вместо 798 |
+| original variant | 678/800 | 216 | |
+| consider a trajectory admissible if it is no worse than stopping (contact no earlier than for a stationary robot) | 682/800 | 234 | in 138 contacts the robot itself was approaching, the mean robot speed at contact is 0.38 m/s instead of 0.02; 20 wall contacts |
+| under threat, call DWA instead of waiting for a route or backing up when stuck | 679/800 | 196 | none |
+| "escape mode": if even the best trajectory has a contact, take the rejected trajectory with the latest contact | 687/800 | 213 | in 68 contacts the robot itself was approaching, the mean robot speed at contact is 0.24 m/s; 797/800 goals instead of 798 |
 
-Доля эпизодов без касаний не изменилась ни в одном случае: лучшая поправка даёт
-+9 эпизодов из 800 при стандартной ошибке разности около 14. Первая и третья
-поправки лишь превращают «препятствие въехало в стоящего робота» в «робот на ходу столкнулся с
-препятствием», что хуже. Вывод: в проходе, где препятствие занимает всё
-свободное место и не уступает дорогу, результат определяет геометрия, а не
-локальный планировщик. Улучшить его может только уровень выше — глобальный
-маршрут, который учитывает подвижные объекты и заранее уходит в боковой проход
-или не заезжает в тупик им навстречу.
+The share of contact-free episodes did not change in any of the cases: the best fix gives +9 episodes out of 800 with a standard error
+of the difference of about 14. The first and third fixes merely turn "an obstacle drove into a stationary robot" into "a moving robot
+ran into an obstacle", which is worse. The conclusion: in a passage where the obstacle takes up all the free space and does not give way,
+the result is determined by the geometry, not by the local planner. Only the level above can improve it: a global route that takes moving
+objects into account and moves into a side passage in advance or does not enter a dead end toward them.
 
-**Время.** Такт навигатора занимает в среднем 0.5 мс при периоде управления
-50 мс — запас по времени стократный. Вместе с шагом симулятора замкнутый контур
-выполняется за 0.57 мс, то есть почти в 90 раз быстрее реального времени.
-Структура затрат (лабиринты без подвижных препятствий, 24 тыс. тактов):
+**Timing.** A navigator cycle takes 0.5 ms on average with a control period of 50 ms, a hundredfold time margin. Together with the
+simulator step, the closed loop runs in 0.57 ms, almost 90 times faster than real time. Cost breakdown (mazes without moving obstacles,
+24 thousand cycles):
 
-| Компонент | За вызов | В среднем на такт |
+| Component | Per call | Average per cycle |
 | --- | --- | --- |
-| Сопоставление скана с картой | 115 мкс | 115 мкс |
-| Трекер подвижных объектов (включая сравнение скана с картой) | 7 мкс | 7 мкс |
-| Встраивание скана в карту | 96 мкс | 96 мкс |
-| DWA (поле расстояний и 189 траекторий); вызывается на 93 % тактов | 177 мкс | 164 мкс |
-| Карта стоимости; перепланирование в среднем раз в 31 такт | 0.67 мс | 22 мкс |
-| Theta*, в среднем 3900 раскрытых вершин | 3.2 мс | 104 мкс |
-| Сумма компонентов | | 509 мкс |
+| Matching the scan to the map | 115 µs | 115 µs |
+| Moving-object tracker (including the comparison of the scan with the map) | 7 µs | 7 µs |
+| Integrating the scan into the map | 96 µs | 96 µs |
+| DWA (distance field and 189 trajectories); called in 93% of cycles | 177 µs | 164 µs |
+| Cost map; replanning once every 31 cycles on average | 0.67 ms | 22 µs |
+| Theta*, 3900 expanded vertices on average | 3.2 ms | 104 µs |
+| Sum of components | | 509 µs |
 
-Оставшиеся 11 мкс — проверка маршрута по свежей карте, выбор локальной цели и
-подготовка локальной картины препятствий. Навигатор не содержит собственного
-хронометража: `roversim_nav_bench` измеряет этапы на «теневом» конвейере —
-отдельных экземплярах SLAM, трекера, планировщика и DWA, которые получают те же
-входы, что и навигатор.
+The remaining 11 µs are checking the route against the fresh map, choosing the local goal and preparing the local picture of obstacles.
+The navigator contains no timing code of its own: `roversim_nav_bench` measures the stages on a "shadow" pipeline, separate instances of
+SLAM, the tracker, the planner and DWA that receive the same inputs as the navigator.
 
-### 10.3. Проверка корректности
+### 10.3. Correctness checks
 
-Тесты ядра (39, `tests/test_core.cpp`) и Python-интерфейса (17,
-`tests/test_python.py`) покрывают:
+The tests of the core (39, `tests/test_core.cpp`) and the Python interface (17, `tests/test_python.py`) cover:
 
-| Что проверяется | Критерий |
+| What is checked | Criterion |
 | --- | --- |
-| Кинематика | траектория совпадает с аналитической дугой до $10^{-9}$ м |
-| Динамика | ускорение и предельная скорость соответствуют уравнениям раздела 3.2 |
-| Пробуксовка | на скользком покрытии ускорение равно $(\mu - C_{rr})g$, одометрия завышает путь |
-| Столкновения | проникновение в стены не более $10^{-9}$ м при случайной езде; нет ложных контактов на стыках клеток |
-| Трассировка лучей | совпадение с перебором на 6400 случайных лучах до $10^{-9}$ м |
-| Шумы сенсоров | среднее, СКО, доля потерь, квантование соответствуют параметрам |
-| Детерминизм | побитное совпадение прогонов, в том числе в пакете сред и через разделяемую память |
-| Карта занятости | набор клеток вдоль луча; согласие построенной карты с миром (99.5 % свободных клеток верны); память попаданий: стена переживает наблюдения «свободно», след проезжающего объекта — нет |
-| Планировщики | пути безопасны и близки к кратчайшим; недостижимая цель распознаётся |
-| SLAM | ошибка позы менее 6 см после длинного маршрута при дрейфе одометрии более 10 см |
-| Трекер | объекты сопровождаются более 70 % времени, ошибка скорости менее 0.1 м/с; неподвижный предмет через 2.5 с возвращается в карту |
-| DWA | соблюдение динамического окна, остановка перед стеной, отход от встречного препятствия; запас до стены сохраняется, когда робота коснулось подвижное препятствие |
-| Навигация целиком | 8 из 8 целей в неизвестных лабиринтах без столкновений; цель за пределами карты отклоняется |
-| Интерфейсы | проверка среды средствами Gymnasium; виды без копирования; обмен с отдельным процессом сервера |
+| Kinematics | the trajectory matches the analytic arc to within $10^{-9}$ m |
+| Dynamics | acceleration and top speed match the equations in section 3.2 |
+| Wheel spin | on a slippery surface, the acceleration equals $(\mu - C_{rr})g$ and odometry overestimates the path |
+| Collisions | wall penetration of at most $10^{-9}$ m during random driving; no false contacts at cell boundaries |
+| Ray casting | agreement with brute force on 6400 random rays to within $10^{-9}$ m |
+| Sensor noise | mean, standard deviation, dropout rate and quantization match the parameters |
+| Determinism | bit-identical runs, including in a batch of environments and through shared memory |
+| Occupancy map | the set of cells along a ray; agreement of the built map with the world (99.5% of free cells are correct); hit memory: a wall survives "free" observations, the trace of a passing object does not |
+| Planners | paths are safe and close to the shortest; an unreachable goal is recognized |
+| SLAM | a pose error below 6 cm after a long route with odometry drift above 10 cm |
+| Tracker | objects are tracked more than 70% of the time, velocity error below 0.1 m/s; a stationary object returns to the map after 2.5 s |
+| DWA | respect for the dynamic window, stopping before a wall, backing away from an oncoming obstacle; the margin to a wall is kept when a moving obstacle has touched the robot |
+| Navigation as a whole | 8 out of 8 goals in unknown mazes without collisions; a goal outside the map is rejected |
+| Interfaces | environment check with Gymnasium's tools; zero-copy views; exchange with a separate server process |
 
 ---
 
-## 11. Ограничения и направления развития
+## 11. Limitations and future work
 
-**Модель робота.** Корпус — круг, центр масс — в середине ведущей оси, вес
-распределён между колёсами поровну и не перераспределяется при разгоне. Стены
-без трения. Естественные расширения: смещённый центр масс и опорное колесо,
-прямоугольный корпус, трение о стены.
+**Robot model.** The body is a circle, the center of mass is at the midpoint of the drive axle, and the weight is distributed equally between
+the wheels and does not shift during acceleration. Walls are frictionless. Natural extensions: an offset center of mass and a caster wheel, a
+rectangular body, friction against walls.
 
-**Сенсоры.** Лидар снимает скан мгновенно; искажение скана из-за движения робота
-за время оборота не моделируется. Нет зависимости шума от угла падения и
-отражающей способности.
+**Sensors.** The lidar takes a scan instantaneously; the distortion of a scan caused by the robot's motion during a revolution is not modeled.
+Noise does not depend on the angle of incidence or reflectivity.
 
-**SLAM.** Нет замыкания циклов и глобальной оптимизации; на длинных маршрутах по
-новой территории ошибка медленно растёт. Сопоставление локальное: при ошибке
-прогноза больше нескольких сантиметров оно может не сойтись. Карта имеет
-фиксированный размер (по умолчанию 20 × 20 м с центром в точке старта) и не
-растёт. Клетка 5 см сравнима с ошибкой позы, поэтому тонкие элементы — торцы
-стен толщиной 0.2 м — карта воспроизводит хуже всего: 1.6 % клеток поверхности
-стен ошибочно числятся свободными. Расширения: корреляционное сопоставление в
-окне, граф поз, прокручиваемая карта.
+**SLAM.** There is no loop closure or global optimization; on long routes through new territory, the error grows slowly. Matching is local: if
+the prediction error exceeds a few centimeters, it may not converge. The map has a fixed size (20 × 20 m by default, centered on the starting
+point) and does not grow. A 5 cm cell is comparable to the pose error, so the map reproduces thin elements, the ends of 0.2 m thick walls, worst
+of all: 1.6% of wall surface cells are wrongly listed as free. Extensions: correlative matching in a window, a pose graph, a scrolling map.
 
-**Подвижные препятствия.** Трекер выделяет подвижные объекты сравнением скана с
-картой, поэтому ему нужен уже разведанный «пол»: в первую секунду после
-включения и в только что открывшихся областях движущийся объект неотличим от
-стены. Объекты считаются компактными (до 1 м), а их движение — прямолинейным.
-Глобальный планировщик подвижные препятствия не учитывает. Препятствия в
-симуляторе не уступают дорогу, и в проходе, где препятствие занимает всё
-свободное место, касания избежать нельзя: в лабиринте с проходами 1.2 м и
-четырьмя препятствиями без касаний проходят две трети эпизодов.
+**Moving obstacles.** The tracker separates moving objects by comparing the scan with the map, so it needs "floor" that has already been explored:
+in the first second after startup and in areas that have just opened up, a moving object is indistinguishable from a wall. Objects are assumed to
+be compact (up to 1 m) and their motion to be in a straight line. The global planner does not take moving obstacles into account. Obstacles in the
+simulator do not give way, and in a passage where an obstacle takes up all the free space, contacts cannot be avoided: in a maze with 1.2 m
+corridors and four obstacles, two thirds of episodes are contact-free.
 
-**Обучение.** Политика не имеет памяти и опирается на подсказку маршрута; для
-работы без неё нужна рекуррентная политика или карта в наблюдении. По одному
-скану нельзя определить скорость препятствия — для уверенного объезда подвижных
-объектов в наблюдение следует добавить предыдущий скан.
+**Learning.** The policy has no memory and relies on the path hint; working without it requires a recurrent policy or a map in the observation. An
+obstacle's velocity cannot be determined from a single scan; to avoid moving objects reliably, the previous scan should be added to the observation.
 
-**Платформа.** Разделяемая память использует POSIX и futex (Linux; на macOS —
-опрос). Один управляющий клиент на сегмент.
+**Platform.** Shared memory uses POSIX and futex (Linux; polling on macOS). There is one controlling client per segment.
 
 ---
 
-## 12. Литература
+## 12. References
 
 1. Stewart D. E., Trinkle J. C. An implicit time-stepping scheme for rigid body dynamics with inelastic collisions and Coulomb friction // International Journal for Numerical Methods in Engineering. 1996. Vol. 39. P. 2673–2691.
 2. Catto E. Iterative dynamics with temporal coherence // Game Developers Conference. 2005.
