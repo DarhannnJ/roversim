@@ -5,8 +5,9 @@ requires = ["scikit-build-core>=0.9", "pybind11>=2.12", "hatch-fancy-pypi-readme
 build-backend = "scikit_build_core.build"
 
 [project]
-name = "roversim"
-version = "0.1.0"
+# На PyPI имя roversim занято похожим rover-sim; импортируется пакет по-прежнему как roversim.
+name = "roversim-nav"
+version = "0.2.0"
 description = "Lightweight deterministic differential-drive rover simulator: physics, sensors, SLAM, navigation and an RL environment"
 dynamic = ["readme"]
 requires-python = ">=3.9"

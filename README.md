@@ -43,6 +43,16 @@ digit on a rerun; only the timings depend on the machine.
 | PPO training to that level | 4M steps, 9 minutes on CPU |
 | Tests | 40 in C++ and 22 in Python |
 
+## Installation
+
+```bash
+pip install "roversim-nav[gym]"
+```
+
+The package is called `roversim-nav` on PyPI and is imported as `roversim`. Prebuilt
+packages are available for Linux (x86-64 and ARM64). To get the server, benchmarks and
+tests, or to change the code, build from source.
+
 ## Building
 
 You need a compiler with C++20 support (GCC ≥ 11 or Clang ≥ 14), CMake ≥ 3.20

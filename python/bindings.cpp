@@ -920,7 +920,7 @@ void bind_nav(py::module_& m) {
 
 PYBIND11_MODULE(_core, m) {
     m.doc() = "roversim: лёгкий детерминированный симулятор ровера с дифференциальным приводом";
-    m.attr("__version__") = "0.1.0";
+    m.attr("__version__") = "0.2.0";
     bind_config(m);
     bind_world(m);
     bind_simulator(m);

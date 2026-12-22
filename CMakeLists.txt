@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(roversim VERSION 0.1.0
+project(roversim VERSION 0.2.0
         DESCRIPTION "Lightweight deterministic simulator of a differential-drive rover"
         LANGUAGES CXX)
 
