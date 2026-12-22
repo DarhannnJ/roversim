@@ -2,6 +2,8 @@
 
 [English](README.md) | **Русский**
 
+[![CI](https://github.com/DarhannnJ/roversim/actions/workflows/ci.yml/badge.svg)](https://github.com/DarhannnJ/roversim/actions/workflows/ci.yml)
+
 Лёгкий детерминированный симулятор колёсного ровера с дифференциальным приводом
 для отработки автономной навигации и обучения с подкреплением. Ядро написано на
 C++20, управляется из Python (pybind11) и не имеет внешних зависимостей.

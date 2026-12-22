@@ -1,0 +1,64 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  test:
+    name: ${{ matrix.cxx }}, Python ${{ matrix.python }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { cxx: g++, python: "3.9" }
+          - { cxx: g++, python: "3.13" }
+          - { cxx: clang++, python: "3.13" }
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Install dependencies
+        run: |
+          python -m pip install numpy pybind11 gymnasium pytest pillow
+          python -m pip install torch --index-url https://download.pytorch.org/whl/cpu
+      - name: Configure
+        run: cmake -S . -B build -DCMAKE_CXX_COMPILER=${{ matrix.cxx }} -DPython_EXECUTABLE="$(which python)"
+      - name: Build
+        run: cmake --build build --parallel
+      - name: Test (C++ and Python)
+        run: ctest --test-dir build --output-on-failure --no-tests=error
+      - name: Run the quick start example
+        run: python examples/01_quickstart.py
+        env:
+          PYTHONPATH: build/python
+
+  package:
+    name: pip install
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+      - name: Install the package
+        run: python -m pip install ".[test]"
+      - name: Test the installed package
+        run: python -m pytest -q -rs tests/test_python.py
