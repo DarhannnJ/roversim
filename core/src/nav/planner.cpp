@@ -217,6 +217,36 @@ void GridPlanner::rebuild_cost(std::span<const CellState> cells) {
     generation_ = 0;
 }
 
+void GridPlanner::add_moving(std::span<const MovingZone> zones) {
+    if (width_ == 0 || zones.empty() || !(cfg_.moving_weight > 0.0)) return;
+    penalty_.assign(cost_.size(), 0.0F);
+    constexpr double kStep = 0.2;  // шаг прогноза [с]: при 0.5 м/с это 10 см — две клетки
+    for (const MovingZone& zone : zones) {
+        const double reach = zone.radius + cfg_.robot_radius + cfg_.moving_margin;
+        for (double t = 0.0; t <= cfg_.moving_horizon + 1e-9; t += kStep) {
+            const Vec2 p = zone.position + zone.velocity * t;
+            if (t > 0.0 && clearance(p) < 0.5 * zone.radius) break;  // дальше стена: объект отскочит
+            // Чем дальше прогноз, тем он менее надёжен и тем слабее штраф.
+            const double weight = cfg_.moving_weight * (1.0 - 0.5 * t / std::max(cfg_.moving_horizon, kStep));
+            const int x0 = std::max(0, static_cast<int>(std::floor((p.x - reach - origin_.x) / resolution_)));
+            const int y0 = std::max(0, static_cast<int>(std::floor((p.y - reach - origin_.y) / resolution_)));
+            const int x1 = std::min(width_ - 1, static_cast<int>(std::floor((p.x + reach - origin_.x) / resolution_)));
+            const int y1 = std::min(height_ - 1, static_cast<int>(std::floor((p.y + reach - origin_.y) / resolution_)));
+            for (int iy = y0; iy <= y1; ++iy) {
+                for (int ix = x0; ix <= x1; ++ix) {
+                    const int cell = iy * width_ + ix;
+                    if (distance(cell_center(cell), p) > reach) continue;
+                    float& value = penalty_[static_cast<std::size_t>(cell)];
+                    value = std::max(value, static_cast<float>(weight));
+                }
+            }
+        }
+    }
+    for (std::size_t i = 0; i < cost_.size(); ++i) {
+        if (cost_[i] != 0.0F) cost_[i] += penalty_[i];
+    }
+}
+
 int GridPlanner::cell_index(Vec2 p) const noexcept {
     const int ix = static_cast<int>(std::floor((p.x - origin_.x) / resolution_));
     const int iy = static_cast<int>(std::floor((p.y - origin_.y) / resolution_));

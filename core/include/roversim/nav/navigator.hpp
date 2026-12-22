@@ -104,6 +104,7 @@ class Navigator {
  private:
     void replan();
     bool path_blocked() const;
+    bool path_threatened() const;
     Vec2 lookahead_point(Vec2 position);
     WheelCommand wheels(double v, double w) const noexcept;
 
@@ -132,6 +133,7 @@ class Navigator {
     std::vector<std::uint8_t> transient_;     ///< лучи-кандидаты в подвижные объекты
     std::vector<std::uint8_t> ray_flags_;     ///< отметки лучей для карты (ray_flag)
     std::vector<Vec2> obstacle_points_;      ///< точки скана в СК робота
+    std::vector<MovingZone> zones_;          ///< подвижные объекты в СК карты
     std::vector<MovingObstacle> moving_;     ///< подвижные объекты в СК робота
     std::vector<Vec2> ray_dirs_robot_;       ///< направления лучей в СК робота (с учётом установки сенсора)
 };

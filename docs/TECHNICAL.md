@@ -1138,7 +1138,8 @@ the way there instead of turning around.
 4. Global route. Replanning is event-driven: at least once every 2 s (in case a shorter path has opened
    up), and also as soon as an obstacle appears in the updated map on the nearest 3 m of the route (but no
    more often than every 0.25 s). Compared with timer-based replanning every 0.5 s, the number of planner
-   calls dropped from 43 to 16 per episode at the same quality.
+   calls dropped from 43 to 16 per episode at the same quality. The route is also rebuilt when the predicted
+   path of a moving object crosses its nearest 3 m (section 10.2).
 5. The local goal is a point on the route 0.7 m ahead of the robot's projection onto the route.
 6. If the local goal is to the side or behind (a bearing of more than 1 rad), turn in place; otherwise,
    DWA.
@@ -1349,7 +1350,8 @@ The remaining wall cells are listed as unexplored on the map: the map grid is sh
 reflections from a wall surface often fall into the neighboring map cell rather than the one containing the center of the
 wall cell.
 
-**With moving obstacles** (radius 0.2 m, speeds 0.2–0.5 m/s; they do not give way and do not push the robot):
+**With moving obstacles** (radius 0.2 m, speeds 0.2–0.5 m/s; they do not give way and do not push the robot). This table is for a
+route that ignores moving objects (`--moving-weight 0`); the default route, which takes them into account, is covered below:
 
 | World | Obstacles | Goal reached | Contact-free | Total contacts |
 | --- | --- | --- | --- | --- |
@@ -1414,6 +1416,31 @@ ran into an obstacle", which is worse. The conclusion: in a passage where the ob
 the result is determined by the geometry, not by the local planner. Only the level above can improve it: a global route that takes moving
 objects into account and moves into a side passage in advance or does not enter a dead end toward them.
 
+**A route that takes moving objects into account.** Such a route is implemented in `GridPlanner::add_moving`. After the
+cost map is built, the cells that a tracked moving object will occupy within the next 3 s (straight-line prediction, cut off at
+a wall, radius $R_j + R + 0.1$ m) receive an addition to the cost multiplier: 20 at the object's current position, decreasing
+linearly to 10 at the end of the prediction. The penalty is soft: it makes a detour preferable if there is one but never makes
+the goal unreachable. A route whose nearest 3 m cross such a prediction is rebuilt at most every 0.25 s.
+
+The setting was chosen on episodes 1001–1200 out of 10 variants (every one of them gave more contact-free episodes than the baseline there). The table
+gives the result on episodes that were not used for the choice; episodes 1–200 are the ones used in the tables above.
+
+| Episodes (four scenes × 200) | Contact-free without → with | Contacts without → with | Goals without → with |
+| --- | --- | --- | --- |
+| 1–200 | 678 → 711 | 216 → 150 | 798 → 796 |
+| 2001–2200 | 679 → 704 | 221 → 169 | 795 → 793 |
+| 3001–3200 | 689 → 696 | 214 → 186 | 793 → 794 |
+| 4001–4200 | 704 → 719 | 166 → 127 | 794 → 794 |
+| Total of 3200 | 2750 (85.9%) → 2830 (88.4%) | 817 → 632 | 3180 → 3177 |
+
+The share of contact-free episodes grew by 2.5 percentage points with a standard error of the difference of about 0.8, and the
+number of contacts dropped by 23%; the difference in goals reached is insignificant. By scene, on episodes 1–200, contact-free
+episodes are 196/200 in the arena, 190/200 with 1.8 m corridors, and 179/200 and 146/200 in the tight maze with two and four
+obstacles. In static mazes the default stack gives the same result as before; without scan matching, where the tracker sees many
+false moving objects, the number of replans grows from 26 to 39 per episode and 155 goals are reached instead of 156. The
+mechanism is on by default (`planner.moving_weight = 20`). All other measurements in this section, including the timing below,
+were made without it and are reproduced with `--moving-weight 0`.
+
 **Timing.** A navigator cycle takes 0.5 ms on average with a control period of 50 ms, a hundredfold time margin. Together with the
 simulator step, the closed loop runs in 0.57 ms, almost 90 times faster than real time. Cost breakdown (mazes without moving obstacles,
 24 thousand cycles):
@@ -1434,7 +1461,7 @@ SLAM, the tracker, the planner and DWA that receive the same inputs as the navig
 
 ### 10.3. Correctness checks
 
-The tests of the core (39, `tests/test_core.cpp`) and the Python interface (17, `tests/test_python.py`) cover:
+The tests of the core (40, `tests/test_core.cpp`) and the Python interface (17, `tests/test_python.py`) cover:
 
 | What is checked | Criterion |
 | --- | --- |
@@ -1471,9 +1498,9 @@ of all: 1.6% of wall surface cells are wrongly listed as free. Extensions: corre
 
 **Moving obstacles.** The tracker separates moving objects by comparing the scan with the map, so it needs "floor" that has already been explored:
 in the first second after startup and in areas that have just opened up, a moving object is indistinguishable from a wall. Objects are assumed to
-be compact (up to 1 m) and their motion to be in a straight line. The global planner does not take moving obstacles into account. Obstacles in the
-simulator do not give way, and in a passage where an obstacle takes up all the free space, contacts cannot be avoided: in a maze with 1.2 m
-corridors and four obstacles, two thirds of episodes are contact-free.
+be compact (up to 1 m) and their motion to be in a straight line. The global planner only avoids their
+predicted paths for the next 3 s and does not plan in time. Obstacles in the simulator do not give way, and in a passage where an obstacle takes up all the free space, contacts cannot be avoided: in a maze with 1.2 m
+corridors and four obstacles, 73% of episodes are contact-free.
 
 **Learning.** The policy has no memory and relies on the path hint; working without it requires a recurrent policy or a map in the observation. An
 obstacle's velocity cannot be determined from a single scan; to avoid moving objects reliably, the previous scan should be added to the observation.

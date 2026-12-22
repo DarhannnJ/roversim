@@ -1286,6 +1286,44 @@ TEST(planners_find_short_safe_paths) {
     CHECK(!blocked.line_free({1.0, 1.0}, {7.0, 1.0}));
 }
 
+// Глобальный маршрут учитывает подвижные объекты: если есть обход, маршрут уходит
+// с пути объекта, а если обхода нет — остаётся прежним, а не пропадает.
+TEST(planner_detours_around_moving_objects) {
+    // Комната 6 x 4 м с перегородкой посередине: два прохода, верхний и нижний.
+    World world(120, 80, 0.05);  // размеры в клетках
+    world.fill_box({{2.0, 1.4}, {4.0, 2.4}});
+    world.finalize();
+    const Vec2 start{1.0, 1.5}, goal{5.0, 1.5};  // ближе нижний проход
+    nav::GridPlanner planner{nav::PlannerConfig{}};
+    const auto middle_y = [](const std::vector<Vec2>& path) {
+        for (std::size_t i = 0; i + 1 < path.size(); ++i) {
+            const Vec2 a = path[i], b = path[i + 1];
+            if (a.x <= 3.0 && b.x >= 3.0) return a.y + (b.y - a.y) * (3.0 - a.x) / std::max(b.x - a.x, 1e-9);
+        }
+        return -1.0;
+    };
+    std::vector<Vec2> path;
+    planner.set_map(world);
+    CHECK(planner.plan(start, goal, path));
+    CHECK(middle_y(path) < 1.4);
+    // Объект едет навстречу по нижнему проходу — маршрут переходит в верхний.
+    const nav::MovingZone oncoming{{3.8, 0.7}, {-0.4, 0.0}, 0.2};
+    planner.add_moving({&oncoming, 1});
+    CHECK(planner.plan(start, goal, path));
+    CHECK(middle_y(path) > 2.4);
+    // Следующий set_map забывает объект.
+    planner.set_map(world);
+    CHECK(planner.plan(start, goal, path));
+    CHECK(middle_y(path) < 1.4);
+    // Единственный проход: штраф мягкий, маршрут по-прежнему находится.
+    world.fill_box({{2.0, 2.4}, {4.0, 4.0}});
+    world.finalize();
+    planner.set_map(world);
+    planner.add_moving({&oncoming, 1});
+    CHECK(planner.plan(start, goal, path));
+    CHECK(middle_y(path) < 1.4);
+}
+
 TEST(slam_corrects_odometry_drift) {
     // Длинный проезд по лабиринту с шумной одометрией. Оценка SLAM должна
     // оставаться вблизи истины, а «сырая» одометрия — заметно уплыть.

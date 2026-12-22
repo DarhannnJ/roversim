@@ -174,7 +174,7 @@
 | --- | --- | --- | --- |
 | `occupancy_grid` | `OccupancyGrid` | карта: клетки «свободно / занято / не разведано», встраивание скана, трассировка лучей алгоритмом Брезенхема, память «пола» и память попаданий | не знает, где робот: позу ему передают |
 | `slam` | `GridSlam` | оценка позы: прогноз по одометрии, уточнение сопоставлением скана с картой, вызов картографирования | не планирует |
-| `planner` | `GridPlanner` | карта стоимости (раздувание препятствий), глобальный маршрут A* или Theta* | не знает о подвижных объектах |
+| `planner` | `GridPlanner` | карта стоимости (раздувание препятствий), глобальный маршрут A* или Theta* | не ищет подвижные объекты: их передаёт `Navigator` |
 | `tracker` | `ObstacleTracker` | поиск подвижных объектов сравнением скана с картой, оценка их скорости | не управляет роботом |
 | `dwa` | `DwaPlanner` | выбор скоростей на ближайшие 1.6 с: перебор дуг, проверка зазоров, прогноз движения объектов | не знает глобального маршрута — только локальную цель |
 | `navigator` | `Navigator` | связывает всё: вызывает части в нужном порядке, решает, когда перепланировать, как выходить из застревания | сам ничего не считает |
@@ -255,7 +255,7 @@
 | --- | --- | --- | --- |
 | `roversim_server` | `apps/server.cpp` | симулятор как отдельный процесс: сервер разделяемой памяти либо демонстрация | `--shm`, `--world`, `--rays`, `--obstacles`, `--viz none\|tui\|web`, `--demo`, `--driver pursuit\|nav`, `--spin-us` |
 | `roversim_bench` | `apps/bench.cpp` | скорость ядра: один симулятор, пакет сред, задержка обмена через разделяемую память | нет |
-| `roversim_nav_bench` | `apps/nav_bench.cpp` | качество навигации: успех, касания, SPL, качество карты, время такта | `--episodes`, `--only static\|dynamic\|timing`, `--hit-memory`, `--confirm-travel`, `--startup-time` |
+| `roversim_nav_bench` | `apps/nav_bench.cpp` | качество навигации: успех, касания, SPL, качество карты, время такта | `--episodes`, `--only static\|dynamic\|timing`, `--moving-weight`, `--hit-memory`, `--confirm-travel`, `--startup-time` |
 | `roversim_tests` | `tests/test_core.cpp` | тесты ядра и навигации | имя теста или его часть |
 
 `apps/autopilot.hpp` — простой водитель «по истинному кратчайшему пути» для
@@ -300,6 +300,7 @@
 | Насколько SLAM доверяет одометрии | `slam.prior_linear`, `slam.prior_angular` | 30, 60 |
 | Алгоритм глобального планировщика | `planner.algorithm` | Theta* |
 | Запас от стен в маршруте | `planner.safety_margin`, `planner.soft_radius`, `planner.soft_weight` | 6 см, 0.5 м, 4 |
+| Обход пути подвижных объектов | `planner.moving_weight`, `planner.moving_horizon`, `planner.moving_margin` | 20, 3 с, 0.10 м |
 | Отношение к неразведанному | `planner.allow_unknown`, `planner.unknown_penalty` | можно, 0.5 |
 | Скорость и резкость езды | `dwa.max_speed`, `dwa.max_yaw_rate`, `dwa.max_accel`, `dwa.max_yaw_accel` | 0.8 м/с, 2.5 рад/с, 1.5 м/с², 6 рад/с² |
 | Осторожность у препятствий | `dwa.safety_margin`, `dwa.moving_margin`, `dwa.weight_clearance`, `dwa.weight_survival` | 5 см, 10 см, 0.25, 1.5 |
