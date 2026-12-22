@@ -86,6 +86,15 @@ def test_config_overrides_and_validation():
         sim.reset(1, start=(3.0, 3.0, 0.0))                       # старт без цели
 
 
+def test_noise_free_lidar_matches_geometry():
+    world = rs.make_world("maze", seed=2)
+    sim = rs.Simulator(rs.make_config({"lidar.num_rays": 72, "lidar.noise_std": 0.0, "lidar.resolution": 0.0}), world)
+    sim.reset(seed=5)
+    x, y, theta = sim.pose
+    expected = [world.raycast(x, y, theta + float(a), sim.lidar_range_max) for a in sim.lidar_angles]
+    assert np.allclose(sim.lidar, expected, atol=1e-5)
+
+
 def test_world_construction_and_queries():
     grid = np.zeros((40, 60), dtype=np.uint8)
     grid[0, :] = grid[-1, :] = grid[:, 0] = grid[:, -1] = 1
@@ -310,6 +319,20 @@ def test_navigation_agent_reaches_goal_with_slam():
     # Настройки карты и трекера доступны из Python.
     config = nav.navigator_config(rs.RobotParams(), 0.05)
     assert config.slam.map.hit_memory == 200 and config.tracker.confirm_travel == 0.0 and config.startup_time == 0.0
+
+
+def test_moving_objects_can_be_ignored_by_the_route():
+    # Учёт подвижных объектов включён по умолчанию; ноль возвращает прежнее поведение.
+    config = nav.navigator_config(rs.RobotParams(), 0.05)
+    assert config.planner.moving_weight > 0.0
+    config.planner.moving_weight = 0.0
+    sim = rs.Simulator(rs.make_config({"obstacles.count": 2, "task.max_steps": 200}), rs.make_world("maze", seed=1))
+    sim.reset(seed=1)
+    agent = rs.NavigationAgent(sim, config)
+    agent.set_goal(*sim.goal)
+    for _ in range(50):
+        sim.step(*agent.act())
+    assert agent.navigator.config.planner.moving_weight == 0.0 and agent.navigator.replans >= 1
 
 
 def test_dwa_planner_from_python():

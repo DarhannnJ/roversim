@@ -134,7 +134,8 @@ if(ROVERSIM_BUILD_TESTS)
 
   if(ROVERSIM_BUILD_PYTHON AND ROVERSIM_BUILD_APPS AND NOT SKBUILD)
     add_test(NAME python
-      COMMAND ${Python_EXECUTABLE} -m pytest -q ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_python.py)
+      COMMAND ${Python_EXECUTABLE} -m pytest -q ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_python.py
+              ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_tutorials.py)
     set_tests_properties(python PROPERTIES ENVIRONMENT
       "PYTHONPATH=${CMAKE_BINARY_DIR}/python;ROVERSIM_SERVER=$<TARGET_FILE:roversim_server>")
   endif()

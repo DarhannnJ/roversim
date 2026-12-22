@@ -41,7 +41,7 @@ digit on a rerun; only the timings depend on the machine.
 | Navigation with moving obstacles, 800 episodes across four scenes | 796/800 goals; 89% of episodes contact-free (from 98% in the arena down to 73% in a tight maze) |
 | PPO policy over 1000 episodes in unseen mazes | 99.9% goals, 0.0% collisions |
 | PPO training to that level | 4M steps, 9 minutes on CPU |
-| Tests | 40 in C++ and 17 in Python |
+| Tests | 40 in C++ and 22 in Python |
 
 ## Building
 
@@ -285,6 +285,11 @@ A demo without a client, in which the robot drives itself to random goals in rea
 `--driver nav` is the full autonomous loop based on lidar and odometry;
 `--driver pursuit` (the default) follows the true shortest path.
 
+## Tutorials
+
+Three lessons for students, from the first drive to a reinforcement learning task, are in
+[docs/tutorials](docs/tutorials/README.md). Their code is run by the tests.
+
 ## Examples
 
 | File | What it shows |
@@ -324,6 +329,7 @@ tests/                        tests for the core (C++) and the Python interface
 web/viewer.html               web viewer page (embedded in the binary)
 docs/TECHNICAL.md             technical description and mathematics
 docs/GUIDE.md                 code guide: what is responsible for what
+docs/tutorials/               lessons for students
 models/                       trained policies
 ```
 
