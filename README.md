@@ -1,53 +1,55 @@
 # roversim
 
-Лёгкий детерминированный симулятор колёсного ровера с дифференциальным приводом
-для отработки автономной навигации и обучения с подкреплением. Ядро написано на
-C++20, управляется из Python (pybind11) и не имеет внешних зависимостей.
+**English** | [Русский](README.ru.md)
 
-В проекте две части:
+A lightweight, deterministic simulator of a differential-drive wheeled rover for
+developing autonomous navigation and reinforcement learning. The core is written
+in C++20, is driven from Python (pybind11) and has no external dependencies.
 
-1. **Ядро симуляции** — динамика привода с трением и инерцией, столкновения,
-   2D-лидар, IMU, одометрия, подвижные препятствия, обмен через разделяемую
-   память, визуализация.
-2. **Автономность** — сеточный SLAM, глобальный планировщик (A* / Theta*),
-   локальный планировщик DWA с прогнозом движения препятствий и обучение
-   политики методом PPO.
+The project has two parts:
 
-Математическое обоснование всех моделей и алгоритмов —
-в [docs/TECHNICAL.md](docs/TECHNICAL.md). Что за что отвечает — какой файл,
-класс и параметр, что происходит за один шаг и куда идти, чтобы изменить
-поведение, — в [docs/GUIDE.md](docs/GUIDE.md).
+1. **Simulation core**: drive dynamics with friction and inertia, collisions,
+   2D lidar, IMU, odometry, moving obstacles, shared-memory communication and
+   visualization.
+2. **Autonomy**: grid-based SLAM, a global planner (A* / Theta*), a DWA local
+   planner that predicts obstacle motion, and policy training with PPO.
 
-![Живой просмотр в браузере](docs/img/web_viewer.png)
+The mathematics behind all models and algorithms is in
+[docs/TECHNICAL.md](docs/TECHNICAL.md). For a map of the code (which file, class
+and parameter does what, what happens during one step, and where to go to change
+a behavior), see [docs/GUIDE.md](docs/GUIDE.md). Both documents are currently in
+Russian.
 
-## Что получилось в цифрах
+![Live view in the browser](docs/img/web_viewer.png)
 
-Измерено на 4 ядрах x86-64 программами из этого репозитория: `roversim_bench`
-(ядро), `roversim_nav_bench` (навигация), `rl/evaluate.py` (политика). Симуляция
-детерминирована, поэтому показатели качества при повторном запуске совпадают до
-последнего знака; от машины зависят только времена.
+## Results in numbers
 
-| Показатель | Значение |
+Measured on 4 x86-64 cores with the programs in this repository: `roversim_bench`
+(core), `roversim_nav_bench` (navigation) and `rl/evaluate.py` (policy). The
+simulation is deterministic, so the quality metrics are reproduced to the last
+digit on a rerun; only the timings depend on the machine.
+
+| Metric | Value |
 | --- | --- |
-| Шаг симуляции, 360 лучей лидара, 10 шагов физики | 51 мкс (19.6 тыс. шагов/с, ×980 реального времени) |
-| То же, 90 лучей | 21 мкс (46.8 тыс. шагов/с) |
-| Пакет из 256 сред, 4 потока | 56.9 тыс. шагов/с |
-| Накладные расходы разделяемой памяти на шаг (непрерывный обмен) | 0.5 мкс |
-| Навигация в неизвестном лабиринте (SLAM + Theta* + DWA), 200 эпизодов | 200/200 целей, ни одного касания, SPL 0.94 |
-| Ошибка позы: SLAM против чистой одометрии | 2.2 см против 18.8 см |
-| Навигация с подвижными препятствиями, 800 эпизодов в четырёх сценах | 798/800 целей; без единого касания 85 % эпизодов (от 96 % на арене до 66 % в тесном лабиринте) |
-| Политика PPO на 1000 эпизодах в новых лабиринтах | 99.9 % целей, 0.0 % столкновений |
-| Обучение PPO до этого уровня | 4 млн шагов, 9 минут на CPU |
-| Тесты | 39 на C++ и 17 на Python |
+| Simulation step, 360 lidar rays, 10 physics substeps | 51 µs (19.6k steps/s, 980× real time) |
+| Same, 90 rays | 21 µs (46.8k steps/s) |
+| Batch of 256 environments, 4 threads | 56.9k steps/s |
+| Shared-memory overhead per step (continuous exchange) | 0.5 µs |
+| Navigation in an unknown maze (SLAM + Theta* + DWA), 200 episodes | 200/200 goals, no contacts, SPL 0.94 |
+| Pose error: SLAM vs. raw odometry | 2.2 cm vs. 18.8 cm |
+| Navigation with moving obstacles, 800 episodes across four scenes | 798/800 goals; 85% of episodes contact-free (from 96% in the arena down to 66% in a tight maze) |
+| PPO policy over 1000 episodes in unseen mazes | 99.9% goals, 0.0% collisions |
+| PPO training to that level | 4M steps, 9 minutes on CPU |
+| Tests | 39 in C++ and 17 in Python |
 
-## Сборка
+## Building
 
-Нужны компилятор с поддержкой C++20 (GCC ≥ 11 или Clang ≥ 14), CMake ≥ 3.20 и,
-для Python-модуля, Python ≥ 3.9 с NumPy и pybind11. Платформа — Linux (на macOS
-ожидание в разделяемой памяти идёт через опрос вместо futex).
+You need a compiler with C++20 support (GCC ≥ 11 or Clang ≥ 14), CMake ≥ 3.20
+and, for the Python module, Python ≥ 3.9 with NumPy and pybind11. The target
+platform is Linux (on macOS, shared-memory waits use polling instead of futex).
 
 ```bash
-pip install numpy pybind11 gymnasium pytest pillow      # torch — для обучения PPO
+pip install numpy pybind11 gymnasium pytest pillow      # torch is needed for PPO training
 ```
 
 ```bash
@@ -62,23 +64,24 @@ cmake --build build
 ctest --test-dir build --output-on-failure
 ```
 
-После сборки в `build/` лежат `roversim_server`, `roversim_bench`,
-`roversim_nav_bench`, `roversim_tests`, а в `build/python` — готовый к импорту пакет:
+After the build, `build/` contains `roversim_server`, `roversim_bench`,
+`roversim_nav_bench` and `roversim_tests`, and `build/python` contains a package
+that is ready to import:
 
 ```bash
 PYTHONPATH=build/python python examples/01_quickstart.py
 ```
 
-Вместо этого пакет можно установить (сборка через scikit-build-core):
+Alternatively, install the package (built with scikit-build-core):
 
 ```bash
 pip install .
 ```
 
-Параметры CMake: `ROVERSIM_BUILD_PYTHON`, `ROVERSIM_BUILD_APPS`,
-`ROVERSIM_BUILD_TESTS` (все включены) и `ROVERSIM_NATIVE` (`-march=native`, выключен).
+CMake options: `ROVERSIM_BUILD_PYTHON`, `ROVERSIM_BUILD_APPS` and
+`ROVERSIM_BUILD_TESTS` (all on), and `ROVERSIM_NATIVE` (`-march=native`, off).
 
-## Быстрый старт
+## Quick start
 
 ```python
 import roversim as rs
@@ -87,19 +90,19 @@ world = rs.World.maze(cols=5, rows=5, corridor=1.2, seed=1, loop_prob=0.15)
 config = rs.make_config({"lidar.num_rays": 360, "obstacles.count": 2})
 sim = rs.Simulator(config, world)
 
-sim.reset(seed=42)                    # случайные старт и цель, заданные seed
-result = sim.step(10.0, 12.0)         # уставки угловых скоростей колёс, рад/с
-scan = sim.lidar                      # numpy float32 [360] — вид без копирования
-imu_odom_goal = sim.proprio           # float32 [15], индексы — rs.obs.*
-truth = sim.state                     # float64 [12], индексы — rs.gt.*
+sim.reset(seed=42)                    # random start and goal, determined by the seed
+result = sim.step(10.0, 12.0)         # wheel angular velocity setpoints, rad/s
+scan = sim.lidar                      # numpy float32 [360], a zero-copy view
+imu_odom_goal = sim.proprio           # float32 [15], indices in rs.obs.*
+truth = sim.state                     # float64 [12], indices in rs.gt.*
 print(result.reward, result.collision, scan.min(), truth[rs.gt.X])
 ```
 
-`sim.lidar`, `sim.proprio` и `sim.state` — массивы NumPy, которые смотрят прямо
-в память симулятора: они не копируются, защищены от записи, а их содержимое
-обновляется при каждом `reset()` и `step()`.
+`sim.lidar`, `sim.proprio` and `sim.state` are NumPy arrays that look directly
+into the simulator's memory: they are not copied, they are write-protected, and
+their contents are updated on every `reset()` and `step()`.
 
-### Среда Gymnasium
+### Gymnasium environment
 
 ```python
 import numpy as np
@@ -108,18 +111,18 @@ import roversim as rs
 env = rs.RoverEnv("maze", {"lidar.num_rays": 180}, render_mode="rgb_array")
 observation, info = env.reset(seed=0)
 for _ in range(200):
-    action = np.array([0.5, 0.0], dtype=np.float32)   # (линейная, угловая) скорость в долях максимума
+    action = np.array([0.5, 0.0], dtype=np.float32)   # (linear, angular) velocity as a fraction of the maximum
     observation, reward, terminated, truncated, info = env.step(action)
     if terminated or truncated:
         observation, info = env.reset()
 frame = env.render()                                   # uint8 [512, 512, 3]
 ```
 
-Среда зарегистрирована как `roversim/Nav-v0` и проходит проверку
-`gymnasium.utils.env_checker.check_env`. Наблюдения по умолчанию — независимые
-копии; `zero_copy=True` отдаёт виды на память симулятора.
+The environment is registered as `roversim/Nav-v0` and passes
+`gymnasium.utils.env_checker.check_env`. By default, observations are independent
+copies; `zero_copy=True` returns views into the simulator's memory.
 
-### Пакет сред для обучения
+### Batched environments for training
 
 ```python
 import torch
@@ -127,16 +130,16 @@ import roversim as rs
 
 env = rs.RoverVecEnv(256, world="maze", num_worlds=64, config={"lidar.num_rays": 90})
 obs, _ = env.reset(seed=0)
-lidar = torch.from_numpy(obs["lidar"])        # тензор [256, 90] поверх памяти симулятора
+lidar = torch.from_numpy(obs["lidar"])        # [256, 90] tensor on top of the simulator's memory
 obs, reward, terminated, truncated, info = env.step(torch.zeros(256, 2).numpy())
 ```
 
-Среды шагают параллельно в потоках ядра, завершившиеся эпизоды перезапускаются
-сами. Результат не зависит от числа потоков. Массивы наблюдений защищены от
-записи, поэтому `torch.from_numpy` один раз предупредит о тензоре только для
-чтения — так и задумано: память принадлежит симулятору.
+Environments step in parallel on the core's threads, and finished episodes restart
+automatically. The result does not depend on the number of threads. Observation
+arrays are write-protected, so `torch.from_numpy` warns once about a read-only
+tensor. This is intentional: the memory belongs to the simulator.
 
-### Симулятор в отдельном процессе
+### Simulator in a separate process
 
 ```bash
 ./build/roversim_server --shm /roversim --world maze --viz web
@@ -147,22 +150,22 @@ import roversim as rs
 
 client = rs.ShmClient("/roversim")
 client.reset(7)
-result = client.step(10.0, 10.0)      # запрос — ответ через разделяемую память
-scan = client.lidar                   # массив NumPy прямо поверх сегмента
+result = client.step(10.0, 10.0)      # request and response through shared memory
+scan = client.lidar                   # NumPy array directly on top of the segment
 ```
 
-Ту же связь использует `rs.RoverEnv(shm_name="/roversim")`. Раскладка сегмента
-описана в [core/include/roversim/shm.hpp](core/include/roversim/shm.hpp); по ней
-к симулятору можно подключиться из любого языка.
+`rs.RoverEnv(shm_name="/roversim")` uses the same connection. The segment layout is
+described in [core/include/roversim/shm.hpp](core/include/roversim/shm.hpp); with
+it, you can connect to the simulator from any language.
 
-Обе стороны ждут друг друга активно 200 мкс и только потом засыпают, поэтому при
-непрерывном обмене транспорт добавляет к шагу 0.5 мкс. Если клиент между шагами
-занят дольше (например, считает нейросеть), сервер успевает уснуть, и его
-пробуждение стоит около 40 мкс. Когда это важно, время активного ожидания
-увеличивают — `roversim_server --spin-us 5000` или `server.spin_time = 5e-3` —
-ценой полностью занятого ядра процессора.
+Each side busy-waits for the other for 200 µs before going to sleep, so under
+continuous exchange the transport adds 0.5 µs per step. If the client is busy for
+longer between steps (running a neural network, for example), the server falls
+asleep, and waking it costs about 40 µs. When this matters, increase the busy-wait
+time with `roversim_server --spin-us 5000` or `server.spin_time = 5e-3`, at the
+cost of a fully occupied CPU core.
 
-## Автономная навигация и SLAM
+## Autonomous navigation and SLAM
 
 ```python
 import roversim as rs
@@ -170,7 +173,7 @@ import roversim as rs
 sim = rs.Simulator(rs.make_config({"task.max_steps": 4000, "obstacles.count": 3}), rs.make_world("maze", 101))
 sim.reset(seed=1)
 
-agent = rs.NavigationAgent(sim)       # SLAM + Theta* + DWA; истинную позу и карту не использует
+agent = rs.NavigationAgent(sim)       # SLAM + Theta* + DWA; does not use the true pose or map
 agent.set_goal(*sim.goal)
 while True:
     result = sim.step(*agent.act())
@@ -178,48 +181,50 @@ while True:
         break
 
 navigator = agent.navigator
-print(navigator.pose, sim.pose)                       # оценка SLAM и истинная поза
-picture = rs.render_navigation(navigator, truth_pose=sim.pose)   # карта, маршрут, объекты
+print(navigator.pose, sim.pose)                       # SLAM estimate and true pose
+picture = rs.render_navigation(navigator, truth_pose=sim.pose)   # map, route, objects
 ```
 
-![Истинный мир и карта, построенная роботом](docs/img/slam_navigation.png)
+![The true world and the map built by the robot](docs/img/slam_navigation.png)
 
-*Слева — истинный мир, справа — карта, построенная роботом по лидару и одометрии:
-серое не разведано, синий круг — оценка позы, красное кольцо — истинная поза,
-фиолетовый круг со стрелкой — сопровождаемое подвижное препятствие и его скорость.*
+*Left: the true world. Right: the map the robot built from lidar and odometry.
+Gray is unexplored, the blue circle is the estimated pose, the red ring is the true
+pose, and the purple circle with an arrow is a tracked moving obstacle and its
+velocity.*
 
-Навигатору нужны только скан лидара и одометрия, поэтому он одинаково работает
-внутри процесса и через разделяемую память (`examples/02_shm_client.py`). Его
-части доступны и по отдельности: `rs.nav.OccupancyGrid`, `rs.nav.GridSlam`,
-`rs.nav.GridPlanner`, `rs.nav.DwaPlanner`.
+The navigator needs only the lidar scan and odometry, so it works the same way
+in-process and through shared memory (`examples/02_shm_client.py`). Its parts are
+also available separately: `rs.nav.OccupancyGrid`, `rs.nav.GridSlam`,
+`rs.nav.GridPlanner` and `rs.nav.DwaPlanner`.
 
-| Сценарий (200 эпизодов, карта заранее не известна) | Цель достигнута | Без касаний | SPL |
+| Scenario (200 episodes, map not known in advance) | Goal reached | Contact-free | SPL |
 | --- | --- | --- | --- |
-| Лабиринт, проходы 1.2 м | 200/200 | 200/200 | 0.94 |
-| То же, A* со спрямлением вместо Theta* | 200/200 | 200/200 | 0.95 |
-| То же, без сопоставления сканов (карта по одометрии) | 156/200 | 156/200 | 0.74 |
-| Арена с препятствиями + 5 подвижных | 200/200 | 193/200 | — |
-| Лабиринт, проходы 1.8 м + 4 подвижных | 200/200 | 184/200 | — |
-| Лабиринт, проходы 1.2 м + 2 подвижных | 200/200 | 168/200 | — |
-| Лабиринт, проходы 1.2 м + 4 подвижных | 198/200 | 133/200 | — |
+| Maze, 1.2 m corridors | 200/200 | 200/200 | 0.94 |
+| Same, A* with path smoothing instead of Theta* | 200/200 | 200/200 | 0.95 |
+| Same, without scan matching (map from odometry) | 156/200 | 156/200 | 0.74 |
+| Arena with obstacles + 5 moving | 200/200 | 193/200 | — |
+| Maze, 1.8 m corridors + 4 moving | 200/200 | 184/200 | — |
+| Maze, 1.2 m corridors + 2 moving | 200/200 | 168/200 | — |
+| Maze, 1.2 m corridors + 4 moving | 198/200 | 133/200 | — |
 
-В проходе шириной 1.2 м роботу и препятствию (оба диаметром 0.4 м) остаётся на
-двоих 0.2 м зазора, а препятствия дорогу не уступают, поэтому разойтись удаётся
-не всегда. Из 216 зафиксированных касаний в 214 робот стоял или отъезжал — в
-него въезжало препятствие, которое он видел и сопровождал; стен робот не
-коснулся ни разу.
+In a 1.2 m corridor, the robot and an obstacle (both 0.4 m in diameter) have
+0.2 m of clearance to share, and obstacles do not give way, so they cannot always
+pass each other. In 214 of the 216 recorded contacts, the robot was standing still
+or backing away and was hit by an obstacle that it saw and was tracking. The robot
+never touched a wall.
 
-Таблица воспроизводится командой (около 10 минут; без ключа — первые 50
-эпизодов каждого сценария за 2.5 минуты):
+To reproduce the table, run the command below (about 10 minutes; without the flag,
+it runs the first 50 episodes of each scenario in 2.5 minutes):
 
 ```bash
 ./build/roversim_nav_bench --episodes 200
 ```
 
-Та же программа сравнивает варианты стека (`--hit-memory`, `--confirm-travel`,
-`--startup-time`); результаты и выводы — в разделе 10.2 технического описания.
+The same program compares variants of the stack (`--hit-memory`, `--confirm-travel`,
+`--startup-time`); the results and conclusions are in section 10.2 of the technical
+description.
 
-## Обучение с подкреплением
+## Reinforcement learning
 
 ```bash
 PYTHONPATH=build/python python rl/train_ppo.py --total-steps 4000000 --save models/ppo_rover.pt
@@ -233,131 +238,136 @@ PYTHONPATH=build/python python rl/evaluate.py models/ppo_rover.pt --episodes 100
 PYTHONPATH=build/python python rl/evaluate.py models/ppo_rover.pt --web
 ```
 
-Агент видит скан лидара (90 лучей), скорости по одометрии, направление на цель и
-направление, в котором к цели ведёт кратчайший путь; управляет линейной и угловой
-скоростью. Обучение идёт на 256 параллельных средах в 64 случайных лабиринтах,
-проверка — на лабиринтах, которых в обучении не было.
+The agent observes a lidar scan (90 rays), velocities from odometry, the direction
+to the goal, and the direction in which the shortest path leads to the goal. It
+controls linear and angular velocity. Training runs on 256 parallel environments in
+64 random mazes; evaluation uses mazes that were not seen in training.
 
-| Модель | Условия проверки (1000 эпизодов, новые лабиринты) | Цель | Столкновение | Не успел |
+| Model | Evaluation conditions (1000 episodes, unseen mazes) | Goal | Collision | Timeout |
 | --- | --- | --- | --- | --- |
-| `models/ppo_rover.pt` | статичные лабиринты | 99.9 % | 0.0 % | 0.1 % |
-| `models/ppo_rover.pt` | + 2 подвижных препятствия (в обучении их не было) | 71.6 % | 28.3 % | 0.1 % |
-| `models/ppo_rover_dynamic.pt` | + 2 подвижных препятствия (обучена с ними) | 78.9 % | 19.6 % | 1.5 % |
-| `models/ppo_rover_dynamic.pt` | статичные лабиринты | 97.7 % | 0.0 % | 2.3 % |
+| `models/ppo_rover.pt` | static mazes | 99.9% | 0.0% | 0.1% |
+| `models/ppo_rover.pt` | + 2 moving obstacles (not present in training) | 71.6% | 28.3% | 0.1% |
+| `models/ppo_rover_dynamic.pt` | + 2 moving obstacles (trained with them) | 78.9% | 19.6% | 1.5% |
+| `models/ppo_rover_dynamic.pt` | static mazes | 97.7% | 0.0% | 2.3% |
 
-Задача из постановки — случайные лабиринты без столкновений — решена первой
-моделью. Вторая показывает предел выбранной архитектуры: политика без памяти
-видит один скан и не может оценить скорость объекта, поэтому обучение с
-подвижными препятствиями снижает долю столкновений лишь с 28 % до 20 %
-(разбор — в разделе 9.3 технического описания).
+The first model solves the original task: random mazes without collisions. The
+second shows the limit of the chosen architecture: a memoryless policy sees a single
+scan and cannot estimate an object's velocity, so training with moving obstacles
+only reduces the collision rate from 28% to 20% (analyzed in section 9.3 of the
+technical description).
 
-Обе модели лежат в `models/`. Подробности постановки, архитектуры сети и
-гиперпараметры — в разделе 9 технического описания.
+Both models are in `models/`. The task formulation, network architecture and
+hyperparameters are detailed in section 9 of the technical description.
 
-## Визуализация
+## Visualization
 
-Без дополнительных действий симулятор работает в headless-режиме. Для отладки
-есть три способа посмотреть на происходящее:
+By default, the simulator runs headless. For debugging, there are three ways to see
+what is happening:
 
-* **Браузер.** `rs.WebViewer(8765)` и `viewer.publish(sim)` после каждого шага,
-  либо `RoverEnv(render_mode="web")`, либо `roversim_server --viz web`. Сервер
-  встроен в ядро (HTTP + WebSocket, без зависимостей) и слушает только
-  `127.0.0.1`. Клавиши W/A/S/D или стрелки — ручное управление.
-* **Терминал.** `roversim_server --viz tui` или `RoverEnv(render_mode="ansi")`:
-  кадр из цветных полублоков, работает по SSH.
-* **Кадр в массив.** `rs.Renderer(w, h).render(sim)` или
-  `RoverEnv(render_mode="rgb_array")` — для записи видео и сохранения картинок.
+* **Browser.** `rs.WebViewer(8765)` with `viewer.publish(sim)` after each step,
+  `RoverEnv(render_mode="web")`, or `roversim_server --viz web`. The server is built
+  into the core (HTTP + WebSocket, no dependencies) and listens only on
+  `127.0.0.1`. Use W/A/S/D or the arrow keys for manual control.
+* **Terminal.** `roversim_server --viz tui` or `RoverEnv(render_mode="ansi")`:
+  a frame made of colored half-blocks that works over SSH.
+* **Frame to array.** `rs.Renderer(w, h).render(sim)` or
+  `RoverEnv(render_mode="rgb_array")`, for recording video and saving images.
 
-Демонстрация без клиента — робот сам ездит по случайным целям в реальном времени:
+A demo without a client, in which the robot drives itself to random goals in real time:
 
 ```bash
 ./build/roversim_server --demo --driver nav --obstacles 3 --viz web
 ```
 
-`--driver nav` — полный автономный контур по лидару и одометрии; `--driver pursuit`
-(по умолчанию) — следование по истинному кратчайшему пути.
+`--driver nav` is the full autonomous loop based on lidar and odometry;
+`--driver pursuit` (the default) follows the true shortest path.
 
-## Примеры
+## Examples
 
-| Файл | Что показывает |
+| File | What it shows |
 | --- | --- |
-| `examples/01_quickstart.py` | среда Gymnasium, чтение лидара, простой реактивный регулятор |
-| `examples/02_shm_client.py` | запуск `roversim_server` и управление через разделяемую память |
-| `examples/03_vec_rollout.py` | пакет из сотен сред, тензоры PyTorch без копирования, скорость |
-| `examples/04_slam_navigation.py` | SLAM и навигация в неизвестном лабиринте с подвижными препятствиями |
-| `rl/train_ppo.py`, `rl/evaluate.py` | обучение и проверка политики PPO |
+| `examples/01_quickstart.py` | Gymnasium environment, reading the lidar, a simple reactive controller |
+| `examples/02_shm_client.py` | launching `roversim_server` and controlling it through shared memory |
+| `examples/03_vec_rollout.py` | a batch of hundreds of environments, zero-copy PyTorch tensors, throughput |
+| `examples/04_slam_navigation.py` | SLAM and navigation in an unknown maze with moving obstacles |
+| `rl/train_ppo.py`, `rl/evaluate.py` | training and evaluating the PPO policy |
 
-## Устройство проекта
+## Project layout
 
 ```
-core/include/roversim/        заголовки ядра
-    math.hpp  rng.hpp         векторы, позы; детерминированный ГСЧ
-    world.hpp                 сетка занятости, препятствия, трассировка лучей, столкновения
-    navgrid.hpp               проходимость и кратчайшие пути по истинной карте (награда, SPL)
-    robot.hpp                 динамика дифференциального привода
-    sensors.hpp               лидар, IMU, одометрия
-    simulator.hpp             симулятор: reset / step / наблюдения, подвижные препятствия
-    vec_simulator.hpp         пакет сред в пуле потоков
-    shm.hpp                   сервер и клиент разделяемой памяти
-    viz.hpp                   растеризатор, терминал, веб-просмотрщик
-    nav/occupancy_grid.hpp    карта занятости: лог-шансы, алгоритм Брезенхема
-    nav/slam.hpp              сопоставление сканов и сеточный SLAM
-    nav/planner.hpp           карта стоимости, A*, Theta*
-    nav/tracker.hpp           сопровождение подвижных объектов
-    nav/dwa.hpp               локальный планировщик DWA
-    nav/navigator.hpp         контур навигации целиком
-core/src/                     реализация
-python/bindings.cpp           биндинги pybind11 (модуль roversim._core)
-python/roversim/              пакет Python: RoverEnv, RoverVecEnv, NavigationAgent
+core/include/roversim/        core headers
+    math.hpp  rng.hpp         vectors, poses; deterministic RNG
+    world.hpp                 occupancy grid, obstacles, ray casting, collisions
+    navgrid.hpp               traversability and shortest paths on the true map (reward, SPL)
+    robot.hpp                 differential-drive dynamics
+    sensors.hpp               lidar, IMU, odometry
+    simulator.hpp             simulator: reset / step / observations, moving obstacles
+    vec_simulator.hpp         batch of environments in a thread pool
+    shm.hpp                   shared-memory server and client
+    viz.hpp                   rasterizer, terminal, web viewer
+    nav/occupancy_grid.hpp    occupancy map: log-odds, Bresenham's algorithm
+    nav/slam.hpp              scan matching and grid-based SLAM
+    nav/planner.hpp           cost map, A*, Theta*
+    nav/tracker.hpp           moving-object tracking
+    nav/dwa.hpp               DWA local planner
+    nav/navigator.hpp         the complete navigation loop
+core/src/                     implementation
+python/bindings.cpp           pybind11 bindings (module roversim._core)
+python/roversim/              Python package: RoverEnv, RoverVecEnv, NavigationAgent
 apps/                         roversim_server, roversim_bench, roversim_nav_bench
-rl/                           модель, обучение PPO, оценка
-examples/                     примеры
-tests/                        тесты ядра (C++) и Python-интерфейса
-web/viewer.html               страница веб-просмотрщика (встраивается в бинарник)
-docs/TECHNICAL.md             техническое описание и математика
-docs/GUIDE.md                 путеводитель: что за что отвечает
-models/                       обученные политики
+rl/                           model, PPO training, evaluation
+examples/                     examples
+tests/                        tests for the core (C++) and the Python interface
+web/viewer.html               web viewer page (embedded in the binary)
+docs/TECHNICAL.md             technical description and mathematics (in Russian)
+docs/GUIDE.md                 code guide: what is responsible for what (in Russian)
+models/                       trained policies
 ```
 
-## Конфигурация
+## Configuration
 
-Все параметры собраны в `SimConfig`; любое поле задаётся путём через точку:
-`rs.make_config({"robot.mass": 8.0, "lidar.noise_std": 0.02})`. Опечатка в имени
-поля — ошибка, а не молча проигнорированная настройка.
+All parameters live in `SimConfig`, and any field can be set by its dotted path:
+`rs.make_config({"robot.mass": 8.0, "lidar.noise_std": 0.02})`. A typo in a field
+name is an error, not a silently ignored setting.
 
-| Раздел | Что задаёт |
+| Section | What it sets |
 | --- | --- |
-| `physics_dt`, `substeps` | шаг физики (5 мс) и число шагов на `step()` (10) → период управления 50 мс |
-| `robot.*` | радиус, масса, моменты инерции, жёсткость и предельный момент привода, коэффициенты трения |
-| `lidar.*` | число лучей, угол обзора, дальность, шум, потери отражений, квантование, место установки |
-| `imu.*` | спектральные плотности шума и блуждания смещений гироскопа и акселерометра |
-| `odom.*` | разрешение энкодеров, шум, ошибки калибровки радиуса колёс и колеи |
-| `task.*` | радиус цели, лимит шагов, завершение по столкновению, веса награды, подсказка маршрута |
-| `obstacles.*` | число, радиус и диапазон скоростей подвижных препятствий |
+| `physics_dt`, `substeps` | physics step (5 ms) and number of substeps per `step()` (10) → 50 ms control period |
+| `robot.*` | radius, mass, moments of inertia, drive stiffness and torque limit, friction coefficients |
+| `lidar.*` | number of rays, field of view, range, noise, dropouts, quantization, mounting position |
+| `imu.*` | spectral densities of the noise and bias random walk for the gyroscope and accelerometer |
+| `odom.*` | encoder resolution, noise, wheel-radius and track-width calibration errors |
+| `task.*` | goal radius, step limit, termination on collision, reward weights, path hint |
+| `obstacles.*` | number, radius and speed range of moving obstacles |
 
-## Детерминизм
+## Determinism
 
-При одинаковых конфигурации, мире, seed и действиях траектория и показания
-сенсоров совпадают бит в бит — в одном процессе, через разделяемую память и в
-пакете сред при любом числе потоков (всё это проверяется тестами). Для этого:
-фиксированный шаг по времени, собственный ГСЧ с отдельным потоком на каждый
-источник шума, запрет слияния операций в FMA (`-ffp-contract=off`), отсутствие
-`-ffast-math` и обращений к часам. Между разными платформами возможны
-расхождения в последнем разряде из-за реализаций `sin`, `cos`, `log` в libm.
+With the same configuration, world, seed and actions, the trajectory and sensor
+readings match bit for bit: in a single process, through shared memory, and in a
+batch of environments with any number of threads (all of this is covered by tests).
+This is achieved with a fixed time step, a custom RNG with a separate stream for
+each noise source, no fusing of operations into FMA (`-ffp-contract=off`), no
+`-ffast-math`, and no clock access. Across platforms, results may differ in the last
+digit because of the `sin`, `cos` and `log` implementations in libm.
 
-## Ограничения
+## Limitations
 
-* Робот — круг с центром масс в середине ведущей оси; мир плоский.
-* Стены без трения; распределение веса по колёсам постоянно.
-* SLAM — без замыкания циклов: на длинных маршрутах по новой территории ошибка
-  медленно растёт (в освоенной местности поза привязана к карте). Карта
-  фиксированного размера: по умолчанию 20 × 20 м с центром в точке старта, цель
-  за её пределами `set_goal` отклоняет.
-* Трекер подвижных объектов рассчитан на компактные объекты (до 1 м) в уже
-  разведанном свободном пространстве: в первую секунду после включения он не
-  отличает едущий навстречу объект от стены.
-* Подвижные препятствия не уступают дорогу; в тесном лабиринте с четырьмя
-  препятствиями без единого касания проходят две трети эпизодов.
-* Политика PPO реактивна (без памяти) и опирается на подсказку маршрута; без
-  неё (`task.path_hint = false`) задача в лабиринте требует памяти.
-* Разделяемая память: один управляющий клиент на сегмент; Linux и macOS.
+* The robot is a circle with its center of mass at the midpoint of the drive axle;
+  the world is flat.
+* Walls are frictionless; the weight distribution across the wheels is constant.
+* SLAM has no loop closure: on long routes through new territory, the error grows
+  slowly (in explored areas, the pose is anchored to the map). The map has a fixed
+  size, by default 20 × 20 m centered on the starting point; `set_goal` rejects
+  goals outside it.
+* The moving-object tracker is designed for compact objects (up to 1 m) in already
+  explored free space. For the first second after startup, it cannot tell an
+  oncoming object from a wall.
+* Moving obstacles do not give way; in a tight maze with four obstacles, two thirds
+  of episodes are completely contact-free.
+* The PPO policy is reactive (memoryless) and relies on the path hint; without it
+  (`task.path_hint = false`), the maze task requires memory.
+* Shared memory: one controlling client per segment; Linux and macOS.
+
+## License
+
+[MIT](LICENSE)
