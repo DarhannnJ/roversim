@@ -1,16 +1,33 @@
 # Сборка Python-пакета: `pip install .` из корня проекта.
 # scikit-build-core запускает CMake, собирает модуль _core и кладёт его в пакет roversim.
 [build-system]
-requires = ["scikit-build-core>=0.9", "pybind11>=2.12"]
+requires = ["scikit-build-core>=0.9", "pybind11>=2.12", "hatch-fancy-pypi-readme>=24.1"]
 build-backend = "scikit_build_core.build"
 
 [project]
 name = "roversim"
 version = "0.1.0"
-description = "Лёгкий детерминированный симулятор ровера с дифференциальным приводом: физика, сенсоры, SLAM, навигация, среда для RL"
-readme = "README.md"
+description = "Lightweight deterministic differential-drive rover simulator: physics, sensors, SLAM, navigation and an RL environment"
+dynamic = ["readme"]
 requires-python = ">=3.9"
+license = { file = "LICENSE" }
 dependencies = ["numpy>=1.23"]
+keywords = ["robotics", "simulator", "reinforcement-learning", "slam", "path-planning", "gymnasium"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Education",
+    "Intended Audience :: Science/Research",
+    "License :: OSI Approved :: MIT License",
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: C++",
+    "Programming Language :: Python :: 3",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
+]
+
+[project.urls]
+Repository = "https://github.com/DarhannnJ/roversim"
+Documentation = "https://github.com/DarhannnJ/roversim/blob/main/docs/GUIDE.md"
+Issues = "https://github.com/DarhannnJ/roversim/issues"
 
 [project.optional-dependencies]
 gym = ["gymnasium>=0.29"]           # среда RoverEnv
@@ -22,10 +39,30 @@ test = ["pytest", "gymnasium>=0.29"]
 cmake.version = ">=3.20"
 cmake.build-type = "Release"
 wheel.packages = ["python/roversim"]
+sdist.exclude = [".github", "docs/img", "models"]
+metadata.readme.provider = "scikit_build_core.metadata.fancy_pypi_readme"
 
 [tool.scikit-build.cmake.define]
 ROVERSIM_BUILD_APPS = "OFF"
 ROVERSIM_BUILD_TESTS = "OFF"
 
+# На PyPI относительные ссылки README не работают — при сборке они становятся полными.
+[tool.hatch.metadata.hooks.fancy-pypi-readme]
+content-type = "text/markdown"
+fragments = [{ path = "README.md" }]
+
+[[tool.hatch.metadata.hooks.fancy-pypi-readme.substitutions]]
+pattern = '!\[([^\]]*)\]\((?!https?://)([^)]+)\)'
+replacement = '![\1](https://raw.githubusercontent.com/DarhannnJ/roversim/main/\2)'
+
+[[tool.hatch.metadata.hooks.fancy-pypi-readme.substitutions]]
+pattern = '\]\((?!https?://|#)([^)]+)\)'
+replacement = '](https://github.com/DarhannnJ/roversim/blob/main/\1)'
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+
+[tool.cibuildwheel]
+build = "cp3*-manylinux_*"
+test-extras = ["test"]
+test-command = "pytest -q {project}/tests/test_python.py"
