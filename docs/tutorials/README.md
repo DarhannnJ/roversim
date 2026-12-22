@@ -12,10 +12,10 @@ raw sensor data to a working behavior, and every code block runs as written.
 
 ## Before you start
 
-Install the package from the repository root (you need a C++20 compiler and CMake):
+Install the package on Linux:
 
 ```bash
-pip install ".[gym]"
+pip install "roversim-nav[gym]"
 ```
 
 Run the blocks of a lesson in order, for example in a Jupyter notebook: later blocks use
