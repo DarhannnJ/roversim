@@ -12,6 +12,7 @@
 //   3. timing  — время такта навигатора и его структура по компонентам.
 // Прогоны детерминированы: повторный запуск даёт те же числа (кроме времени).
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
@@ -23,6 +24,7 @@
 #include <span>
 #include <stdexcept>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "roversim/nav/navigator.hpp"
@@ -44,6 +46,9 @@ struct Options {
     std::optional<double> confirm_travel;
     std::optional<double> startup_time;
     std::optional<int> hit_memory;
+    std::optional<double> moving_weight, moving_horizon, moving_margin;
+    int first_episode = 1;
+    int jobs = 0;  ///< потоков; 0 — по числу ядер
 };
 
 Options g_options;
@@ -58,6 +63,11 @@ void print_usage() {
         "                        (default 0: moving as soon as it is confirmed)\n"
         "  --startup-time X      navigator: observation pause after start, s (default 0)\n"
         "  --hit-memory N        map: remembered hits per cell, 0 disables (default 200)\n"
+        "  --moving-weight X     planner: extra cost along predicted obstacle paths, 0 disables\n"
+        "  --moving-horizon X    planner: how far ahead obstacle motion is extended, s\n"
+        "  --moving-margin X     planner: margin around predicted obstacle paths, m\n"
+        "  --first-episode N     number of the first episode                 (default 1)\n"
+        "  --jobs N              worker threads for success tables, 0 = all cores (default 0)\n"
         "  -h, --help            show this help");
 }
 
@@ -79,6 +89,16 @@ Options parse_options(int argc, char** argv) {
             opt.startup_time = std::stod(value());
         } else if (arg == "--hit-memory") {
             opt.hit_memory = std::stoi(value());
+        } else if (arg == "--moving-weight") {
+            opt.moving_weight = std::stod(value());
+        } else if (arg == "--moving-horizon") {
+            opt.moving_horizon = std::stod(value());
+        } else if (arg == "--moving-margin") {
+            opt.moving_margin = std::stod(value());
+        } else if (arg == "--first-episode") {
+            opt.first_episode = std::stoi(value());
+        } else if (arg == "--jobs") {
+            opt.jobs = std::stoi(value());
         } else if (arg == "-h" || arg == "--help") {
             print_usage();
             std::exit(0);
@@ -130,6 +150,9 @@ nav::NavigatorConfig default_navigator() {
     if (g_options.confirm_travel) nav_config.tracker.confirm_travel = *g_options.confirm_travel;
     if (g_options.startup_time) nav_config.startup_time = *g_options.startup_time;
     if (g_options.hit_memory) nav_config.slam.map.hit_memory = *g_options.hit_memory;
+    if (g_options.moving_weight) nav_config.planner.moving_weight = *g_options.moving_weight;
+    if (g_options.moving_horizon) nav_config.planner.moving_horizon = *g_options.moving_horizon;
+    if (g_options.moving_margin) nav_config.planner.moving_margin = *g_options.moving_margin;
     return nav_config;
 }
 
@@ -324,10 +347,26 @@ struct Totals {
 
 Totals run_row(WorldKind world, int obstacles, int episodes, const nav::NavigatorConfig& nav_config) {
     const SimConfig config = sim_config(obstacles);
-    Totals totals;
-    for (int episode = 1; episode <= episodes; ++episode) {
-        totals.add(run_episode(config, make_world(world, episode), static_cast<std::uint64_t>(episode), nav_config));
+    // Эпизоды независимы и считаются параллельно; суммирование идёт по порядку
+    // номеров, поэтому результат не зависит от числа потоков.
+    std::vector<EpisodeStats> stats(static_cast<std::size_t>(episodes));
+    std::atomic<int> next{0};
+    const auto work = [&] {
+        for (int i = next++; i < episodes; i = next++) {
+            const int episode = g_options.first_episode + i;
+            stats[static_cast<std::size_t>(i)] =
+                run_episode(config, make_world(world, episode), static_cast<std::uint64_t>(episode), nav_config);
+        }
+    };
+    const int cores = std::max(1, static_cast<int>(std::thread::hardware_concurrency()));
+    const int jobs = std::min(episodes, g_options.jobs > 0 ? g_options.jobs : cores);
+    {
+        std::vector<std::jthread> pool;
+        for (int i = 1; i < jobs; ++i) pool.emplace_back(work);
+        work();
     }
+    Totals totals;
+    for (const EpisodeStats& e : stats) totals.add(e);
     return totals;
 }
 

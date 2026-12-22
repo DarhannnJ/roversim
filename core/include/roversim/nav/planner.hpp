@@ -41,6 +41,18 @@ struct PlannerConfig {
     bool allow_unknown = true;     ///< можно ли прокладывать путь через неразведанное
     bool smooth = true;            ///< спрямлять путь A* по прямой видимости
     int max_expansions = 400000;   ///< предел числа раскрытых клеток
+    // Подвижные объекты (см. add_moving). Штраф мягкий: маршрут он не запрещает,
+    // а лишь делает обход выгоднее, если обход вообще есть.
+    double moving_weight = 20.0;   ///< добавка к множителю стоимости на пути объекта; 0 — не учитывать
+    double moving_horizon = 3.0;   ///< на сколько вперёд продлевается движение объекта [с]
+    double moving_margin = 0.10;   ///< запас сверх суммы радиусов робота и объекта [м]
+};
+
+/// Подвижный объект для глобального планировщика (СК карты).
+struct MovingZone {
+    Vec2 position;
+    Vec2 velocity;
+    double radius = 0.0;
 };
 
 class GridPlanner {
@@ -56,6 +68,11 @@ class GridPlanner {
     /// То же по истинной карте мира (для экспериментов с известной картой).
     void set_map(const World& world);
     void set_cells(std::span<const CellState> cells, int width, int height, double resolution, Vec2 origin);
+
+    /// Удорожает клетки, которые подвижные объекты займут в ближайшие
+    /// moving_horizon секунд (прямолинейный прогноз, у стены он обрывается).
+    /// Вызывается после set_map; следующий set_map добавку стирает.
+    void add_moving(std::span<const MovingZone> zones);
 
     /// Ищет путь от start до goal. Возвращает false, если пути нет.
     /// Если старт или цель оказались в запретной зоне (робот у самой стены),
@@ -98,6 +115,7 @@ class GridPlanner {
     std::vector<CellState> cells_;
     std::vector<float> clearance_;
     std::vector<float> cost_;
+    std::vector<float> penalty_;  ///< рабочий массив add_moving
 
     // Состояние поиска. Массивы не очищаются между вызовами: актуальность записи
     // определяется по номеру поколения.

@@ -664,7 +664,10 @@ void bind_nav(py::module_& m) {
         .def_readwrite("unknown_penalty", &PlannerConfig::unknown_penalty)
         .def_readwrite("allow_unknown", &PlannerConfig::allow_unknown)
         .def_readwrite("smooth", &PlannerConfig::smooth)
-        .def_readwrite("max_expansions", &PlannerConfig::max_expansions);
+        .def_readwrite("max_expansions", &PlannerConfig::max_expansions)
+        .def_readwrite("moving_weight", &PlannerConfig::moving_weight)
+        .def_readwrite("moving_horizon", &PlannerConfig::moving_horizon)
+        .def_readwrite("moving_margin", &PlannerConfig::moving_margin);
 
     py::class_<DwaConfig>(nav, "DwaConfig", "Параметры локального планировщика DWA.")
         .def(py::init<>())

@@ -180,7 +180,7 @@ Everything is in the `roversim::nav` namespace, in the directories
 | --- | --- | --- | --- |
 | `occupancy_grid` | `OccupancyGrid` | the map: "free / occupied / unexplored" cells, scan integration, ray tracing with Bresenham's algorithm, "floor" memory and hit memory | does not know where the robot is: the pose is passed to it |
 | `slam` | `GridSlam` | pose estimation: prediction from odometry, refinement by matching the scan to the map, calling the mapping | does not plan |
-| `planner` | `GridPlanner` | cost map (obstacle inflation), global A* or Theta* route | does not know about moving objects |
+| `planner` | `GridPlanner` | cost map (obstacle inflation), global A* or Theta* route | does not track moving objects: `Navigator` passes them to it |
 | `tracker` | `ObstacleTracker` | finding moving objects by comparing the scan with the map, estimating their velocity | does not control the robot |
 | `dwa` | `DwaPlanner` | choosing velocities for the next 1.6 s: arc enumeration, clearance checks, object motion prediction | does not know the global route, only the local goal |
 | `navigator` | `Navigator` | ties everything together: calls the parts in the right order, decides when to replan and how to get unstuck | does not compute anything itself |
@@ -262,7 +262,7 @@ They are built into `build/`.
 | --- | --- | --- | --- |
 | `roversim_server` | `apps/server.cpp` | the simulator as a separate process: a shared-memory server or a demo | `--shm`, `--world`, `--rays`, `--obstacles`, `--viz none\|tui\|web`, `--demo`, `--driver pursuit\|nav`, `--spin-us` |
 | `roversim_bench` | `apps/bench.cpp` | core speed: a single simulator, an environment batch, shared-memory exchange latency | none |
-| `roversim_nav_bench` | `apps/nav_bench.cpp` | navigation quality: success, contacts, SPL, map quality, cycle time | `--episodes`, `--only static\|dynamic\|timing`, `--hit-memory`, `--confirm-travel`, `--startup-time` |
+| `roversim_nav_bench` | `apps/nav_bench.cpp` | navigation quality: success, contacts, SPL, map quality, cycle time | `--episodes`, `--only static\|dynamic\|timing`, `--moving-weight`, `--hit-memory`, `--confirm-travel`, `--startup-time` |
 | `roversim_tests` | `tests/test_core.cpp` | tests of the core and navigation | a test name or part of one |
 
 `apps/autopilot.hpp` is a simple driver that follows the true shortest path, used for the
@@ -307,6 +307,7 @@ a preset that matches the robot's parameters.
 | How much SLAM trusts odometry | `slam.prior_linear`, `slam.prior_angular` | 30, 60 |
 | Global planner algorithm | `planner.algorithm` | Theta* |
 | Route clearance from walls | `planner.safety_margin`, `planner.soft_radius`, `planner.soft_weight` | 6 cm, 0.5 m, 4 |
+| Avoiding the paths of moving objects | `planner.moving_weight`, `planner.moving_horizon`, `planner.moving_margin` | 20, 3 s, 0.10 m |
 | Treatment of unexplored space | `planner.allow_unknown`, `planner.unknown_penalty` | allowed, 0.5 |
 | Driving speed and sharpness | `dwa.max_speed`, `dwa.max_yaw_rate`, `dwa.max_accel`, `dwa.max_yaw_accel` | 0.8 m/s, 2.5 rad/s, 1.5 m/s², 6 rad/s² |
 | Caution near obstacles | `dwa.safety_margin`, `dwa.moving_margin`, `dwa.weight_clearance`, `dwa.weight_survival` | 5 cm, 10 cm, 0.25, 1.5 |

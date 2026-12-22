@@ -38,10 +38,10 @@ digit on a rerun; only the timings depend on the machine.
 | Shared-memory overhead per step (continuous exchange) | 0.5 µs |
 | Navigation in an unknown maze (SLAM + Theta* + DWA), 200 episodes | 200/200 goals, no contacts, SPL 0.94 |
 | Pose error: SLAM vs. raw odometry | 2.2 cm vs. 18.8 cm |
-| Navigation with moving obstacles, 800 episodes across four scenes | 798/800 goals; 85% of episodes contact-free (from 96% in the arena down to 66% in a tight maze) |
+| Navigation with moving obstacles, 800 episodes across four scenes | 796/800 goals; 89% of episodes contact-free (from 98% in the arena down to 73% in a tight maze) |
 | PPO policy over 1000 episodes in unseen mazes | 99.9% goals, 0.0% collisions |
 | PPO training to that level | 4M steps, 9 minutes on CPU |
-| Tests | 39 in C++ and 17 in Python |
+| Tests | 40 in C++ and 17 in Python |
 
 ## Building
 
@@ -202,27 +202,29 @@ also available separately: `rs.nav.OccupancyGrid`, `rs.nav.GridSlam`,
 | --- | --- | --- | --- |
 | Maze, 1.2 m corridors | 200/200 | 200/200 | 0.94 |
 | Same, A* with path smoothing instead of Theta* | 200/200 | 200/200 | 0.95 |
-| Same, without scan matching (map from odometry) | 156/200 | 156/200 | 0.74 |
-| Arena with obstacles + 5 moving | 200/200 | 193/200 | — |
-| Maze, 1.8 m corridors + 4 moving | 200/200 | 184/200 | — |
-| Maze, 1.2 m corridors + 2 moving | 200/200 | 168/200 | — |
-| Maze, 1.2 m corridors + 4 moving | 198/200 | 133/200 | — |
+| Same, without scan matching (map from odometry) | 155/200 | 155/200 | 0.74 |
+| Arena with obstacles + 5 moving | 200/200 | 196/200 | — |
+| Maze, 1.8 m corridors + 4 moving | 200/200 | 190/200 | — |
+| Maze, 1.2 m corridors + 2 moving | 199/200 | 179/200 | — |
+| Maze, 1.2 m corridors + 4 moving | 197/200 | 146/200 | — |
 
 In a 1.2 m corridor, the robot and an obstacle (both 0.4 m in diameter) have
 0.2 m of clearance to share, and obstacles do not give way, so they cannot always
-pass each other. In 214 of the 216 recorded contacts, the robot was standing still
-or backing away and was hit by an obstacle that it saw and was tracking. The robot
+pass each other. The global route avoids the predicted paths of
+obstacles when there is another way around. In all 150 recorded contacts, the robot
+was standing still or backing away and was hit by an obstacle that it saw and was
+tracking. The robot
 never touched a wall.
 
-To reproduce the table, run the command below (about 10 minutes; without the flag,
-it runs the first 50 episodes of each scenario in 2.5 minutes):
+To reproduce the table, run the command below (it uses all cores by default; without the flag,
+it runs the first 50 episodes of each scenario):
 
 ```bash
 ./build/roversim_nav_bench --episodes 200
 ```
 
-The same program compares variants of the stack (`--hit-memory`, `--confirm-travel`,
-`--startup-time`); the results and conclusions are in section 10.2 of the technical
+The same program compares variants of the stack (`--moving-weight`, `--hit-memory`,
+`--confirm-travel`, `--startup-time`); the results and conclusions are in section 10.2 of the technical
 description.
 
 ## Reinforcement learning
@@ -363,8 +365,8 @@ digit because of the `sin`, `cos` and `log` implementations in libm.
 * The moving-object tracker is designed for compact objects (up to 1 m) in already
   explored free space. For the first second after startup, it cannot tell an
   oncoming object from a wall.
-* Moving obstacles do not give way; in a tight maze with four obstacles, two thirds
-  of episodes are completely contact-free.
+* Moving obstacles do not give way; in a tight maze with four obstacles, 73% of
+  episodes are completely contact-free.
 * The PPO policy is reactive (memoryless) and relies on the path hint; without it
   (`task.path_hint = false`), the maze task requires memory.
 * Shared memory: one controlling client per segment; Linux and macOS.

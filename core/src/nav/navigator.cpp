@@ -111,8 +111,39 @@ bool Navigator::path_blocked() const {
     return false;
 }
 
+// Пересекает ли прогноз движения какого-либо объекта ближайший участок маршрута.
+bool Navigator::path_threatened() const {
+    if (!(cfg_.planner.moving_weight > 0.0) || path_.size() < 2) return false;
+    for (const Track& track : tracker_.tracks()) {
+        if (!track.moving) continue;
+        const double reach = track.radius + cfg_.planner.robot_radius + cfg_.planner.moving_margin;
+        const Vec2 a = track.position, ab = track.velocity * cfg_.planner.moving_horizon;
+        const double length2 = dot(ab, ab);
+        double along = 0.0;
+        for (std::size_t i = path_cursor_; i + 1 < path_.size() && along < cfg_.path_check_distance; ++i) {
+            const Vec2 p = path_[i], d = path_[i + 1] - p;
+            const double length = norm(d);
+            const int steps = std::max(1, static_cast<int>(std::ceil(length / 0.1)));
+            for (int k = 0; k <= steps && along + length * k / steps <= cfg_.path_check_distance; ++k) {
+                const Vec2 q = p + d * (static_cast<double>(k) / steps);
+                const double t = length2 > 0.0 ? std::clamp(dot(q - a, ab) / length2, 0.0, 1.0) : 0.0;
+                if (distance(q, a + ab * t) < reach) return true;
+            }
+            along += length;
+        }
+    }
+    return false;
+}
+
 void Navigator::replan() {
     planner_.set_map(slam_.map(), slam_.pose().position(), goal_);
+    if (cfg_.planner.moving_weight > 0.0) {
+        zones_.clear();
+        for (const Track& track : tracker_.tracks()) {
+            if (track.moving) zones_.push_back({track.position, track.velocity, track.radius});
+        }
+        planner_.add_moving(zones_);
+    }
     std::vector<Vec2> fresh;
     if (planner_.plan(slam_.pose().position(), goal_, fresh)) {
         path_.swap(fresh);
@@ -202,7 +233,7 @@ WheelCommand Navigator::update(std::span<const float> ranges, const Pose2& odom,
     const bool due = time_ >= next_plan_time_ || (path_.empty() && status_ != NavStatus::NoPath);
     const bool can_react = time_ - last_plan_time_ >= cfg_.replan_min_period;
     const bool no_path_retry = status_ == NavStatus::NoPath && time_ - last_plan_time_ >= 2.0 * cfg_.replan_min_period;
-    if (due || no_path_retry || (can_react && path_blocked())) replan();
+    if (due || no_path_retry || (can_react && (path_blocked() || path_threatened()))) replan();
     carrot_ = path_.empty() ? goal_ : lookahead_point(pose.position());
 
     // ---- 3. Локальная картина в СК робота ----
