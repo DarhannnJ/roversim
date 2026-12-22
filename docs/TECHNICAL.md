@@ -1461,7 +1461,8 @@ SLAM, the tracker, the planner and DWA that receive the same inputs as the navig
 
 ### 10.3. Correctness checks
 
-The tests of the core (40, `tests/test_core.cpp`) and the Python interface (17, `tests/test_python.py`) cover:
+The tests of the core (40, `tests/test_core.cpp`) and the Python interface (19, `tests/test_python.py`) cover the items
+below; `tests/test_tutorials.py` also runs the code of the three lessons:
 
 | What is checked | Criterion |
 | --- | --- |
