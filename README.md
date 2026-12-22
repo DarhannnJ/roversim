@@ -2,6 +2,8 @@
 
 **English** | [Русский](README.ru.md)
 
+[![CI](https://github.com/DarhannnJ/roversim/actions/workflows/ci.yml/badge.svg)](https://github.com/DarhannnJ/roversim/actions/workflows/ci.yml)
+
 A lightweight, deterministic simulator of a differential-drive wheeled rover for
 developing autonomous navigation and reinforcement learning. The core is written
 in C++20, is driven from Python (pybind11) and has no external dependencies.
